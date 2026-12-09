@@ -1,0 +1,48 @@
+[project]
+name = "lensenv"
+version = "0.1.0"
+description = "RL environment and eval for agentic strong-lens modeling"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "jsonschema>=4.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Everything that simulates, fits or plots. Installed on the remote runner, never needed for the local tests.
+runner = [
+    "jax>=0.4.30",
+    "herculens==0.4.0",
+    "optax>=0.2.2",
+    "matplotlib>=3.7",
+]
+llm = ["openai>=1.40"]
+tinker = ["tinker", "tinker-cookbook"]
+modal = ["modal>=0.64"]
+dev = ["pytest>=7", "ruff>=0.5"]
+
+[project.scripts]
+lensenv = "lensenv.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["lensenv*"]
+
+[tool.setuptools.package-data]
+lensenv = ["configs/*.yaml", "data/real_systems/*.json"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "PLC0415"]
+ignore = ["E741"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["local: runs without JAX on the laptop"]

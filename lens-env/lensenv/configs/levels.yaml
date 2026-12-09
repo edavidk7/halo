@@ -1,0 +1,166 @@
+# Difficulty levels, budgets, score weights and the pre-declared thresholds the category tests and the staged
+# baseline use. Every number a run depends on lives here; code reads it through lensenv.levels.
+
+image:
+  # Default grid; a level's own `image` block overrides it. A real cutout brings its own grid.
+  npix: 64
+  pixel_scale: 0.08          # arcsec per pixel
+  supersampling: 2           # same factor for simulation and fitting
+
+real_eval:
+  # What counts as "modeled" on a real system, scored against the expert model. PROVISIONAL: to be agreed with
+  # the expert modelers and frozen before the first real-data run. Every check must pass for "modeled".
+  # Residual statistics are reported, not scored, until a threshold is shown to separate correct models from
+  # wrong ones on real data.
+  level: 3                         # DSL, budget, turns and claims a real episode runs under
+  theta_e_sigmas: 2                # theta_E within max(sigmas x expert error, fraction x expert theta_E)
+  theta_e_fraction: 0.02
+  claims: [external_shear, lens_light, subhalo]   # compared only where the reference states them
+  aperture_theta_e: 1.6            # reported residuals use pixels within this many expert theta_E of the fitted centre
+
+observation:
+  # Default modality for every agent-facing session; a run overrides it (LensEnv, eval_policy, session jobs).
+  # visual: data, PSF, model and residual PNGs. Off: numbers only, no images rendered or sent.
+  visual: true
+
+splits:
+  # Train and eval are disjoint by seed.
+  train: [0, 1000000]
+  eval: [1000000, 2000000]
+
+inference:
+  chunk_steps: 50            # steps per compiled scan; `steps` must be a multiple of it
+  max_steps: 4000
+  default_steps: 1000
+  default_learning_rate: 0.03
+  vi_sample_choices: [1, 2, 4, 8]
+  default_vi_samples: 4
+  init_jitter: 0.05          # std of the seed-driven jitter added to the unconstrained init
+  linear_amplitudes: true    # solve light amplitudes by weighted least squares at every step instead of by Adam
+  max_restarts: 8            # MAP starts per fit: the init, then the data-driven default with fresh jitter
+
+budget:
+  # cost = steps x evals_per_step x size_weight, size_weight = 1 + n_free / params_per_unit.
+  # MAP also pays n_free gradient evaluations for its Laplace Hessian. JIT time is never charged.
+  params_per_unit: 10
+  full_rank_factor: 2
+
+scoring:
+  theta_e_tolerance: 0.03        # arcsec, score = exp(-|dtheta_E| / tol)
+  subhalo_position_tolerance: 0.3 # arcsec, a subhalo claim counts only within this distance of the truth
+  kappa_tolerance: 0.05          # mean |d kappa| over the radial profile
+  shear_tolerance: 0.02          # |d gamma| (complex)
+  source_position_tolerance: 0.05 # arcsec
+  predictive_tolerance: 0.02     # nats per pixel on the held-out realization
+  calibration_params: [theta_E, gamma1, gamma2, source_x, source_y]
+  calibration_scales: {theta_E: 0.02, gamma1: 0.02, gamma2: 0.02, source_x: 0.03, source_y: 0.03}
+  unused_budget_weight: 0.01     # tiebreaker only: total = (1 - w) * weighted + w * unused_fraction
+  kappa_radii: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]   # in units of the true theta_E
+
+readiness:
+  # A category is ready to train on only if both rates reach this value. Fixed before any run.
+  min_bic_separation: 0.8
+  min_diagnostic_separation: 0.8
+
+staged:
+  # Thresholds the scripted staged baseline escalates on. Fixed before any run; not tuned on results.
+  sky_rms_mismatch: 0.15          # |sky std / stated rms - 1|
+  chi2_noise_low: 0.7
+  chi2_noise_high: 1.4
+  coherence_max_for_noise: 0.15   # residuals must look structureless to blame the noise
+  quadrupole_significance: 4.0
+  peak_significance: 5.0
+  center_chi2: 2.0
+  radial_pattern_significance: 4.0
+  coherence_source: 0.25
+  bic_improvement: 10.0
+  adequate_chi2: 1.2
+
+detectability:
+  # A system labelled with one of these features is redrawn until the feature is detectable: the model with it,
+  # fitted to the noiseless image, must beat the model without it by this expected BIC. Fixed before any run.
+  categories: [E, H]
+  min_delta_bic: 10        # "very strong" evidence on the Kass-Raftery scale
+  fit_steps: 1500
+  max_draws: 20
+
+category_tests:
+  default_pairs: 6
+  seeds_for_variance: 3
+
+levels:
+  1:
+    categories: [A, B, C, D]
+    components:
+      mass: [SIS, SIE, SHEAR, SUBHALO]
+      lens_light: []
+      source: [SERSIC]
+    noise_models: [given, free]
+    methods: [MAP, VI]
+    vi_families: [mean_field]
+    compare_tool: false
+    masks: false
+    fixed_and_tied: false
+    budget: 25000
+    max_turns: 12
+    truth:
+      psf: gaussian
+      correlated_noise: false
+      arc_peak_snr: [18, 30]     # arc peak over the total noise there
+      poisson_share: [0.5, 1.5]  # Poisson over background variance at the arc peak
+      noise_mismatch: [rms]      # what category C states wrongly; an exposure error is invisible at this share
+      subhalo_theta_e: [0.15, 0.25]
+    claims: [mass_family, external_shear, subhalo, noise_as_given]
+    score_weights: {claims: 0.7, theta_e: 0.3}
+  2:
+    categories: [A, B, C, D, E, F, G]
+    confounders: [clumpy_source_no_subhalo, wrong_noise_simple]
+    components:
+      mass: [SIS, SIE, EPL, SHEAR, SUBHALO]
+      lens_light: [SERSIC]
+      source: [SERSIC, SHAPELETS]
+    noise_models: [given, free]
+    methods: [MAP, VI]
+    vi_families: [mean_field, full_rank]
+    compare_tool: true
+    masks: false
+    fixed_and_tied: false
+    max_shapelet_order: 10
+    budget: 60000
+    image: {npix: 128, pixel_scale: 0.05}   # HST-like sampling, 6.4" field
+    max_turns: 16
+    truth:
+      psf: gaussian
+      correlated_noise: false
+      arc_peak_snr: [15, 28]
+      poisson_share: [4, 12]     # deep data: a wrong exposure shows in the bright pixels
+      noise_mismatch: [rms, exposure]
+      subhalo_theta_e: [0.12, 0.22]
+    claims: [mass_family, external_shear, subhalo, noise_as_given, lens_light, source_complex]
+    score_weights: {claims: 0.35, theta_e: 0.1, kappa: 0.15, shear: 0.1, source_position: 0.05, calibration: 0.1, predictive: 0.15}
+  3:
+    categories: [A, B, C, D, E, F, G, H]
+    confounders: [clumpy_source_no_subhalo, wrong_noise_simple]
+    components:
+      mass: [SIS, SIE, EPL, SHEAR, SUBHALO]
+      lens_light: [SERSIC]
+      source: [SERSIC, SHAPELETS]
+    noise_models: [given, free]
+    methods: [MAP, VI]
+    vi_families: [mean_field, full_rank]
+    compare_tool: true
+    masks: true
+    fixed_and_tied: true
+    max_shapelet_order: 10
+    budget: 70000
+    image: {npix: 128, pixel_scale: 0.05}   # HST-like sampling, 6.4" field
+    max_turns: 20
+    truth:
+      psf: moffat
+      correlated_noise: true
+      arc_peak_snr: [12, 24]
+      poisson_share: [4, 12]     # deep data: a wrong exposure shows in the bright pixels
+      noise_mismatch: [rms, exposure]
+      subhalo_theta_e: [0.06, 0.12]
+    claims: [mass_family, external_shear, subhalo, noise_as_given, lens_light, source_complex, model_adequate]
+    score_weights: {claims: 0.35, theta_e: 0.1, kappa: 0.15, shear: 0.1, source_position: 0.05, calibration: 0.1, predictive: 0.15}

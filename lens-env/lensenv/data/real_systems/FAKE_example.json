@@ -1,0 +1,11 @@
+{
+  "name": "FAKE-EXAMPLE-0000",
+  "is_fake": true,
+  "note": "FAKE. Not a real lens and not a published model: a synthetic ring that only exercises the loader.",
+  "synthetic_seed": 7,
+  "npix": 64,
+  "pixel_scale": 0.08,
+  "noise": {"background_rms": 1.0, "exposure_time": 30.0},
+  "reference": {"theta_E": 1.25, "theta_E_err": 0.02, "claims": {"external_shear": false, "lens_light": false,
+                "subhalo": false}, "source": "none (fake)"}
+}
