@@ -1,0 +1,264 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Lens model spec (level 3)",
+ "description": "Parameter paths read '<section>.<index>.<param>', e.g. 'mass.0.theta_E', or 'noise.<param>'.",
+ "type": "object",
+ "required": [
+  "mass",
+  "source"
+ ],
+ "additionalProperties": false,
+ "properties": {
+  "mass": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "required": [
+     "type"
+    ],
+    "properties": {
+     "type": {
+      "enum": [
+       "EPL",
+       "SHEAR",
+       "SIE",
+       "SIS",
+       "SUBHALO"
+      ],
+      "description": "component type"
+     },
+     "name": {
+      "type": "string",
+      "description": "optional label, ignored by the fitter"
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  "lens_light": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "type"
+    ],
+    "properties": {
+     "type": {
+      "enum": [
+       "SERSIC"
+      ],
+      "description": "component type"
+     },
+     "name": {
+      "type": "string",
+      "description": "optional label, ignored by the fitter"
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  "source": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "required": [
+     "type"
+    ],
+    "properties": {
+     "type": {
+      "enum": [
+       "SERSIC",
+       "SHAPELETS"
+      ],
+      "description": "component type"
+     },
+     "name": {
+      "type": "string",
+      "description": "optional label, ignored by the fitter"
+     },
+     "n_max": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "shapelet order, SHAPELETS only"
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  "noise": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "model": {
+     "enum": [
+      "given",
+      "free"
+     ]
+    }
+   },
+   "description": "'given': trust the stated rms and exposure; 'free': fit a scale on each"
+  },
+  "init": {
+   "type": "object",
+   "additionalProperties": {
+    "oneOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "array",
+      "items": {
+       "type": "number"
+      }
+     }
+    ]
+   }
+  },
+  "priors": {
+   "type": "object",
+   "additionalProperties": {
+    "oneOf": [
+     {
+      "type": "object",
+      "required": [
+       "dist",
+       "mu",
+       "sigma"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "dist": {
+        "const": "normal"
+       },
+       "mu": {
+        "type": "number"
+       },
+       "sigma": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       }
+      }
+     },
+     {
+      "type": "object",
+      "required": [
+       "dist",
+       "low",
+       "high"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "dist": {
+        "const": "uniform"
+       },
+       "low": {
+        "type": "number"
+       },
+       "high": {
+        "type": "number"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "inference": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "steps": {
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 4000,
+     "multipleOf": 50
+    },
+    "learning_rate": {
+     "type": "number",
+     "exclusiveMinimum": 0,
+     "maximum": 0.5
+    },
+    "seed": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "vi_family": {
+     "enum": [
+      "mean_field",
+      "full_rank"
+     ]
+    },
+    "vi_samples": {
+     "enum": [
+      1,
+      2,
+      4,
+      8
+     ]
+    }
+   }
+  },
+  "fixed": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "number"
+   }
+  },
+  "tied": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "string"
+   }
+  },
+  "mask": {
+   "type": "object",
+   "additionalProperties": false,
+   "description": "pixels excluded from the likelihood: circles, and/or everything outside an annulus",
+   "properties": {
+    "exclude_circles": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "x",
+       "y",
+       "r"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "r": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       }
+      }
+     }
+    },
+    "annulus": {
+     "type": "object",
+     "required": [
+      "r_min",
+      "r_max"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "r_min": {
+       "type": "number",
+       "minimum": 0
+      },
+      "r_max": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      }
+     }
+    }
+   }
+  }
+ }
+}
