@@ -62,6 +62,19 @@ def reject_image_columns(dataset, method: str) -> None:
     )
 
 
+def reject_preprocessed_pixel_columns(dataset, method: str) -> None:
+    """Fail loud on a ``pixel_values`` column for a method whose map expands raw images itself: the map reads only the
+    raw image columns and the prompt's image parts, so the run would train on the text alone."""
+    carried = sorted(carried_image_columns(dataset) - set(VLM_RAW_IMAGE_COLUMNS))
+    if not carried:
+        return
+    raise ValueError(
+        f"{method} expands raw images in its own map, from the {list(VLM_RAW_IMAGE_COLUMNS)} columns or the prompt's "
+        f"image parts, but the dataset carries the preprocessed column(s) {carried}. The map would skip them and the "
+        f"run would train on the text alone. Train from the raw dataset, with its images in one of those columns."
+    )
+
+
 def _list_element_feature(feature):
     """``List``/``LargeList``/``Sequence`` or the ``[inner]`` shorthand; ``None`` when not list-shaped."""
     if isinstance(feature, (list, tuple)):
@@ -321,7 +334,7 @@ def is_vlm_run_across_ranks(
     config=None,
     vlm_checkpoint: bool | None = None,
 ) -> bool:
-    """A multimodal checkpoint plus image data, agreed across ranks once. A natively multimodal family (Gemma 4,
+    """COLLECTIVE: a multimodal checkpoint plus image data on any rank. A natively multimodal family (Gemma 4,
     Qwen3.5/3.6) is a VLM by config while its text-only recipes are text runs, so the run must also name an
     ``images_field`` or carry image data. One of ``config`` or ``vlm_checkpoint`` is required."""
     if vlm_checkpoint is None:
