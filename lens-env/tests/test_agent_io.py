@@ -1,9 +1,11 @@
 import json
 
+import numpy as np
 import pytest
 
 from lensenv.agent_prompt import content_parts, parse_action, system_prompt, trim_images
 from lensenv.cli import main as cli_main
+from lensenv.geometry import psf_summary
 from lensenv.real_systems import REAL_SYSTEMS_DIR, load_all, load_system
 
 
@@ -60,3 +62,16 @@ def test_briefing_matches_the_modality_and_data(visual, real):
 def test_text_payload_carries_no_image_parts():
     parts = content_parts("Tool result:", {"ok": True, "bic": 1.0, "images": {}})
     assert [p["type"] for p in parts] == ["text"]
+
+
+def test_psf_summary_is_compact_and_recovers_shape_and_asymmetry():
+    y, x = np.mgrid[-20:21, -20:21]
+    psf = np.exp(-0.5 * ((x / 3.0) ** 2 + (y / 1.5) ** 2))
+    psf /= psf.sum()
+    summary = psf_summary(psf, pixel_scale=0.05)
+    assert "kernel" not in summary
+    assert summary["shape"] == [41, 41]
+    assert summary["sum"] == pytest.approx(1.0, abs=1e-4)
+    assert summary["fwhm_arcsec"] > 0.2
+    assert summary["axis_ratio"] < 0.7
+    assert len(json.dumps(summary)) < 300

@@ -44,8 +44,8 @@ Optional "inference": {{"steps": multiple of 50, "learning_rate", "seed", "resta
 image centre, round, no shear, theta_E from the ring) with fresh jitter each time. It keeps the start with the
 highest posterior and lists every start's final log posterior; each start pays its steps.
 A parameter whose fitted value sits at the edge of its allowed range is marked "at_bound" in the posterior.
-Free light amplitudes ("amp", "amps") are solved exactly by weighted least squares at every step, so their init
-does not matter and they are not held to their bounds; fix or tie one to keep it out of the solve.
+Free light amplitudes ("amp", "amps") are solved by weighted least squares at every step (with bounded "amp" held
+to its positive bounds), so their init does not matter; fix or tie one to keep it out of the solve.
 
 Budget: {observation["budget"]["total"]} units; a fit costs steps x (VI samples or MAP restarts)
 x (1 + n_free_params / 10) (MAP adds n_free_params; full-rank VI doubles). A fit that would exceed the

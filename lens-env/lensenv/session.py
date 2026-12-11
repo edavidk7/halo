@@ -15,7 +15,7 @@ from lensenv.claims import ClaimsError, validate_claims
 from lensenv.components import MAIN_MASS_TYPES, build_layout, find_component, main_mass_index
 from lensenv.diagnostics import compute_diagnostics
 from lensenv.dsl import SpecError, count_free_params, describe_dsl, validate_spec
-from lensenv.geometry import corner_patches, pixel_coordinates
+from lensenv.geometry import corner_patches, pixel_coordinates, psf_summary
 from lensenv.inference import FitOutcome, convergence_profile, run_fit
 from lensenv.inits import default_init, shapelet_prior_sigma
 from lensenv.levels import get_config
@@ -133,7 +133,7 @@ class EpisodeSession:
                 "Fits cost budget; a fit that would exceed it is rejected."),
             "image": {"npix": grid.npix, "pixel_scale": grid.pixel_scale,
                       "coordinates": "arcsec from the image centre; x along columns, y along rows (origin lower)"},
-            "psf": {"kernel": np.round(task.psf, 5).tolist()},
+            "psf": psf_summary(task.psf, grid.pixel_scale),
             "noise": {"background_rms": round(rms, 4), "exposure_time": round(_typical(stated["exposure"]), 4),
                       "per_pixel_maps": _is_map(stated["bkg_rms"]) or _is_map(stated["exposure"]),
                       "variance_model": "background_rms^2 + max(model, 0) / exposure_time"

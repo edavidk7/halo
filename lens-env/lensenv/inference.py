@@ -38,6 +38,8 @@ POLISH_MAX_DAMPING = 1e6
 NOISE_FACTOR = 10.0  # curvature within this many times the Hessian's asymmetry is numerical noise
 EIG_FLOOR = 1e-9  # scaled curvature floor when the Hessian is exactly symmetric
 SOLVE_RIDGE = 1e-9  # relative to the Jacobi-scaled normal matrix; keeps an amplitude the data cannot see finite
+ACTIVE_SET_ITERS = 8  # primal-dual active-set passes for box-constrained WLS (at most ~5 bounded amps)
+JOINT_S_CLIP = 1e-6  # keeps bounded amplitudes strictly inside (low, high) when mapped into z for polish/Laplace
 
 
 def to_theta(z: jnp.ndarray, p: dict[str, jnp.ndarray]) -> jnp.ndarray:
@@ -49,24 +51,59 @@ def to_theta(z: jnp.ndarray, p: dict[str, jnp.ndarray]) -> jnp.ndarray:
     return theta[p["tie_index"]]
 
 
+def from_theta(theta: jnp.ndarray, p: dict[str, jnp.ndarray]) -> jnp.ndarray:
+    """Inverse of `to_theta` on free parameters: bounded values map through logit(sigmoid^-1), real values pass."""
+    lin_s = (theta - p["low"]) / jnp.maximum(p["high"] - p["low"], 1e-30)
+    log_s = (jnp.log(jnp.maximum(theta, 1e-300)) - p["log_low"]) / jnp.maximum(p["log_high"] - p["log_low"], 1e-30)
+    s = jnp.clip(jnp.where(p["is_log"] > 0, log_s, lin_s), JOINT_S_CLIP, 1.0 - JOINT_S_CLIP)
+    return jnp.where(p["is_real"] > 0, theta, jnp.log(s) - jnp.log1p(-s))
+
+
 def moving(p: dict[str, jnp.ndarray]) -> jnp.ndarray:
     """Mask of the parameters the optimizer moves: free and not solved."""
     return p["free"] * (1.0 - p["linear"])
 
 
-def log_base_density(z: jnp.ndarray, p: dict[str, jnp.ndarray]) -> jnp.ndarray:
+def log_base_density(z: jnp.ndarray, p: dict[str, jnp.ndarray], mask: jnp.ndarray | None = None) -> jnp.ndarray:
     """Log density in z of the bounds' proper prior: uniform in theta on [low, high] for `linear`, log-uniform for
-    `log`. With the sigmoid's Jacobian both reduce to log s + log(1 - s); `real` parameters add nothing here,
-    and neither do solved amplitudes, which are not in z."""
+    `log`. With the sigmoid's Jacobian both reduce to log s + log(1 - s); `real` parameters add nothing here."""
+    active = moving(p) if mask is None else mask
     bounded = -jax.nn.softplus(-z) - jax.nn.softplus(z)
-    return jnp.sum(moving(p) * jnp.where(p["is_real"] > 0, 0.0, bounded))
+    return jnp.sum(active * jnp.where(p["is_real"] > 0, 0.0, bounded))
 
 
 def _masked_solve(precision, rhs, lin):
     """precision^-1 rhs on the rows lin marks, zero elsewhere, through a Jacobi-scaled system."""
-    scale = jnp.sqrt(jnp.diag(precision) + (1.0 - lin))
-    scaled = precision / jnp.outer(scale, scale) + jnp.diag(1.0 - lin) + SOLVE_RIDGE * jnp.eye(lin.size)
-    return jnp.linalg.solve(scaled, rhs / scale) / scale * lin
+    masked = precision * jnp.outer(lin, lin)
+    scale = jnp.sqrt(jnp.diag(masked) + (1.0 - lin))
+    scaled = masked / jnp.outer(scale, scale) + jnp.diag(1.0 - lin) + SOLVE_RIDGE * jnp.eye(lin.size)
+    return jnp.linalg.solve(scaled, (rhs * lin) / scale) / scale * lin
+
+
+def _box_masked_solve(precision, rhs, lin, bounded, low, high):
+    """Box-constrained WLS: min 1/2 a^T P a - r^T a subject to low <= a <= high on `bounded` slots (unbounded on
+    the rest of `lin`, zero outside `lin`). Primal-dual active-set converges in 1-3 steps; returns (a, active_free)."""
+    def body(state, _):
+        active_low, active_high = state
+        pinned = active_low * low + active_high * high
+        free = lin * (1.0 - active_low) * (1.0 - active_high)
+        a_free = _masked_solve(precision, rhs - precision @ pinned, free)
+        a = pinned + a_free
+        grad = precision @ a - rhs
+        viol_low = bounded * free * (a < low)
+        viol_high = bounded * free * (a > high)
+        next_low = jnp.where(bounded > 0, ((active_low * (grad >= 0.0)) + viol_low) > 0, False).astype(a.dtype)
+        next_high = jnp.where(bounded > 0, ((active_high * (grad <= 0.0)) + viol_high) > 0, False).astype(a.dtype)
+        next_high = next_high * (1.0 - next_low)
+        return (jax.lax.stop_gradient(next_low), jax.lax.stop_gradient(next_high)), None
+
+    zeros = jnp.zeros_like(lin)
+    (active_low, active_high), _ = jax.lax.scan(body, (zeros, zeros), None, length=ACTIVE_SET_ITERS)
+    pinned = active_low * low + active_high * high
+    active_free = lin * (1.0 - active_low) * (1.0 - active_high)
+    a = pinned + _masked_solve(precision, rhs - precision @ pinned, active_free)
+    a = jnp.where(bounded > 0, jnp.clip(a, low, high), a) * lin
+    return a, active_free
 
 
 def _adam(params, grads, m, v, t, lr):
@@ -131,29 +168,28 @@ class CompiledStructure:
         prior_prec = lin * p["prior_kind"][idx] / p["prior_sigma"][idx] ** 2
         precision = (weighted.T @ cols + jnp.diag(prior_prec)) * jnp.outer(lin, lin)
         rhs = (weighted.T @ target + prior_prec * p["prior_mu"][idx]) * lin
-        return _masked_solve(precision, rhs, lin), precision
+        bounded = lin * (1.0 - p["is_real"][idx])
+        a, active_free = _box_masked_solve(precision, rhs, lin, bounded, p["low"][idx], p["high"][idx])
+        return a, precision, active_free
 
     def _solve_weight(self, theta, p):
         return p["mask"] / variance(p["data"], p["bkg_rms"], p["exposure"], theta[-2], theta[-1])
 
     def _solved_amplitudes(self, theta, p):
         """_solve's values, differentiable at the cost of two renders per backward pass rather than one per
-        amplitude: the implicit function theorem on the normal equations F(a, theta) = P a - r = 0 gives the
-        cotangent -grad_theta(lam . F) with lam = P^-1 a_bar. The fit needs this gradient, not the one with the
-        values held: the likelihood weights by the variance at the model, so they are not its exact optimum."""
-        lin = p["linear"][self.amp_slots]
-
+        amplitude: on the inactive (unclamped) active-set rows F(a, theta) = P a - r = 0, the implicit function
+        theorem gives cotangent -grad_theta(lam . F) with lam = P_FF^-1 a_bar_F (zero on pinned bounds)."""
         @jax.custom_vjp
         def solved(th):
             return self._solve(th, p)[0]
 
         def forward(th):
-            a, precision = self._solve(th, p)
-            return a, (th, a, precision)
+            a, precision, active_free = self._solve(th, p)
+            return a, (th, a, precision, active_free)
 
         def backward(res, a_bar):
-            th, a, precision = res
-            lam = _masked_solve(precision, a_bar * lin, lin)
+            th, a, precision, active_free = res
+            lam = _masked_solve(precision, a_bar * active_free, active_free)
             return (-jax.grad(self._probe_residual)(th, a, lam, p),)
 
         solved.defvjp(forward, backward)
@@ -181,26 +217,27 @@ class CompiledStructure:
                             theta[-2], theta[-1])
         return model, ll
 
-    def _log_post_at(self, theta, z, p):
+    def _log_post_at(self, theta, z, p, base_mask: jnp.ndarray | None = None):
         _, ll = self._terms(theta, p)
         normal = -0.5 * ((theta - p["prior_mu"]) / p["prior_sigma"]) ** 2 - jnp.log(p["prior_sigma"]) - HALF_LOG_2PI
-        return ll + jnp.sum(p["free"] * p["prior_kind"] * normal) + log_base_density(z, p)
+        return ll + jnp.sum(p["free"] * p["prior_kind"] * normal) + log_base_density(z, p, base_mask)
 
     def _log_post(self, z, p):
         """Log posterior profiled over the solved amplitudes: what the optimizer and VI move along."""
         return self._log_post_at(self._with_solved(to_theta(z, p), p), z, p)
 
     def _theta_joint(self, u, p):
-        """theta of the joint vector u: unconstrained values except at the solved amplitudes, which u holds as
-        values (a least-squares amplitude has no bound, so it has no z)."""
-        return jnp.where(p["linear"] > 0, u, to_theta(u, p))
+        """theta of the joint vector u: bounded solved amplitudes live in z space like every other bounded parameter,
+        so Newton polish and Laplace sampling never step outside their positive bounds; unbounded shapelets pass."""
+        return to_theta(u, p)
 
     def _joint_log_post(self, u, p):
-        return self._log_post_at(self._theta_joint(u, p), u, p)
+        return self._log_post_at(self._theta_joint(u, p), u, p, base_mask=p["free"])
 
     def _joint_from_z(self, z, p):
-        """The joint vector at z: the solved amplitudes' values in place of their z."""
-        return jnp.where(p["linear"] > 0, self._with_solved(to_theta(z, p), p), z)
+        """The joint vector at z: bounded solved amplitudes mapped into z, unbounded shapelets as values."""
+        solved_theta = self._with_solved(to_theta(z, p), p)
+        return jnp.where(p["linear"] > 0, from_theta(solved_theta, p), z)
 
     def _point(self, u, p):
         """The joint point's theta, model, log-likelihood, log posterior, variances and the solved amplitudes'
@@ -396,7 +433,7 @@ def run_fit(spec: dict[str, Any], method: str, problem: dict[str, np.ndarray], g
         elbo = float(-np.mean(loss_history[-tail:]))
         samples = _with_amplitude_draws(np.asarray(theta_fn(zs, p), dtype=float),
                                         np.asarray(theta_point, dtype=float), np.asarray(precision, dtype=float),
-                                        cs.amp_slots, problem["linear"], rng)
+                                        cs.amp_slots, problem, rng)
     log_post = float(log_post)
     model = np.asarray(model)
     fit_s = time.perf_counter() - t0
@@ -416,16 +453,21 @@ def run_fit(spec: dict[str, Any], method: str, problem: dict[str, np.ndarray], g
 
 
 def _with_amplitude_draws(samples: np.ndarray, theta_point: np.ndarray, precision: np.ndarray, slots: np.ndarray,
-                          linear: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+                          problem: dict[str, np.ndarray], rng: np.random.Generator) -> np.ndarray:
     """Posterior samples with each solved amplitude drawn from its Gaussian conditional at the point (mean the
-    solved value, covariance the inverse precision); the amplitudes' covariance with the nonlinear parameters
-    is not propagated."""
+    solved value, covariance the inverse precision), clamped to the DSL bounds on bounded amplitudes."""
+    linear = problem["linear"]
     solved = np.flatnonzero(linear[slots] > 0)
     out = samples.copy()
     out[:, slots] = theta_point[slots]
     if solved.size:
         root, _ = _laplace_root(precision[np.ix_(solved, solved)])
-        out[:, slots[solved]] += rng.standard_normal((len(samples), solved.size)) @ root
+        idx = slots[solved]
+        out[:, idx] += rng.standard_normal((len(samples), solved.size)) @ root
+        bounded = problem["is_real"][idx] == 0
+        if np.any(bounded):
+            b_idx = idx[bounded]
+            out[:, b_idx] = np.clip(out[:, b_idx], problem["low"][b_idx], problem["high"][b_idx])
     return out
 
 
