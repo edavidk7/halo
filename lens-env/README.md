@@ -46,9 +46,8 @@ changed.
 
 ### To do
 
-1. Shorten the start message, which prints the whole PSF as numbers, then play all ten real systems.
-2. Stop the amplitude solve returning negative light. It ignores the positive bounds, and Opus met negative
-   amplitudes on all four real systems. Rerun the E and H category tests afterwards.
+1. ~~Shorten the start message, which prints the whole PSF as numbers~~ (done in `geometry.psf_summary` / `session.py`), then play all ten real systems.
+2. ~~Stop the amplitude solve returning negative light~~ (done via active-set `_box_masked_solve` + `z`-space polish/Laplace + VI bound clamping in `inference.py`). Rerun the E and H category tests afterwards.
 3. Rerun the category tests and the baselines at every level. Except for E and H at level 3, the numbers below
    predate the amplitude solve.
 4. Run the level-3 E test with a clumpy source, which is the harder case.
@@ -59,7 +58,9 @@ changed.
 8. Grow the real set to 50 public systems, mask cosmic rays in the importer, and test whether a model recognises
    the systems from memory.
 9. Enforce the agents' limits in a sandbox. Today they are instructions, checked afterwards.
-10. Train a policy on the environment and score it before and after.
+10. Train a policy on the environment with Halo (`thinkingmachines/Inkling-2-Mini`, Path 1 Iterative Offline RL in
+    `halo_configs/`, `scripts/run_iterative_offline_rl.sh`, `scripts/run_halo_modal.py`; see `../competition/WORKLOG.md`)
+    and score it before and after.
 
 ## Layout
 
