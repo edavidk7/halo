@@ -31,9 +31,25 @@ class LensEnv:
         self.done = False
         return out["observation"]
 
-    def step(self, action: dict[str, Any]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+    def step(self, action: dict[str, Any] | None, *,
+             invalid_reply_error: str | None = None) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
         if self.session_id is None or self.done:
             raise RuntimeError("call reset() before step(); the last episode is over")
-        out = self.runner.call("session_step", {"session_id": self.session_id, "action": action})
+        payload: dict[str, Any] = {"session_id": self.session_id, "action": action}
+        if invalid_reply_error is not None:
+            payload["invalid_reply_error"] = invalid_reply_error
+        out = self.runner.call("session_step", payload)
         self.done = out["done"]
         return out["result"], float(out["reward"]), out["done"], out["info"]
+
+    def close(self, *, forfeit: bool = False) -> None:
+        if self.session_id is not None and not self.done:
+            self.runner.call("session_close", {"session_id": self.session_id, "forfeit": forfeit})
+        self.session_id = None
+        self.done = True
+
+    def __enter__(self) -> LensEnv:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()

@@ -1,0 +1,53 @@
+# Inkling-2-Mini LoRA SFT on lensenv multi-turn demonstrations (1 GPU / EP1, 96 GB+ card).
+# Works for both multimodal PNG trajectories (`packing: false`) and text-only runs (`--packing=true`).
+# Launch inside Halo 1.3.1 container (edit `dataset:` in a copy of this YAML; Halo refuses `--dataset=` CLI overrides):
+#   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     python scripts/training/sft.py "$HALO_SCRATCH/lensenv/sft.yaml" \
+#     --output_dir="$HALO_SCRATCH/lensenv/ckpt-sft" --report_to=none
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+freeze_vision_tower: true
+
+# --- LoRA (text tower attention only; vision tower also names q/k/v_proj) ---
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+# --- Dataset (point `dataset:` at the JSONL written by lensenv.rollout_collect; container fields stay in YAML) ---
+dataset: /tmp/lensenv/sft_warmstart.jsonl
+conversation_field: prompt
+train_on_completions_only: true
+assistant_message_template: "<|message_model|>"
+test_size: 0.05
+dataset_num_proc: 4
+
+# --- Sequence & Batching ---
+# VLM image rows require packing: false; pass --packing=true for text-only (--visual off) runs.
+packing: false
+max_length: 8192
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+# --- Optimizer & Schedule ---
+learning_rate: 1.0e-04
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 8
+num_train_epochs: 2.0
+
+# --- Checkpointing & Logging ---
+output_dir: /tmp/lensenv/ckpt-sft
+save_strategy: epoch
+save_total_limit: 2
+eval_strategy: epoch
+logging_steps: 1
+report_to: none

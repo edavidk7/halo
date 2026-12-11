@@ -187,12 +187,21 @@ def _keep(sid: str, session: EpisodeSession, result: dict[str, Any]) -> None:
     sessions.pop(sid, None)
 
 
+@register_job("health")
+def health(payload: dict[str, Any]) -> dict[str, Any]:
+    """Liveness check for HTTP and Modal runners."""
+    return {"ok": True, "open_sessions": len(sessions), "finished_sessions": len(finished)}
+
+
 @register_job("session_step")
 def session_step(payload: dict[str, Any]) -> dict[str, Any]:
     session = sessions.get(payload["session_id"])
     if session is None:
         raise KeyError(f"no session {payload['session_id']!r} in this runner process")
-    result = session.call(payload["action"])
+    if payload.get("invalid_reply_error") is not None:
+        result = session.count_invalid_reply(str(payload["invalid_reply_error"]))
+    else:
+        result = session.call(payload["action"])
     done = session.done
     info = {}
     if done:
@@ -202,6 +211,21 @@ def session_step(payload: dict[str, Any]) -> dict[str, Any]:
             info.update(truth_flags=r["truth_flags"], confounder=r["confounder"])
         _keep(payload["session_id"], session, r)
     return {"result": result, "done": done, "reward": session.result["score"] if done else 0.0, "info": info}
+
+
+@register_job("session_close")
+def session_close(payload: dict[str, Any]) -> dict[str, Any]:
+    """Release an open session so a long-running runner does not leak memory."""
+    sid = payload["session_id"]
+    session = sessions.pop(sid, None)
+    if session is None:
+        policies.pop(sid, None)
+        return {"closed": False, "session_id": sid}
+    if payload.get("forfeit"):
+        _keep(sid, session, session.forfeit())
+    else:
+        policies.pop(sid, None)
+    return {"closed": True, "session_id": sid}
 
 
 @register_job("session_records")
@@ -222,6 +246,36 @@ def episode(payload: dict[str, Any]) -> dict[str, Any]:
     session = EpisodeSession(task, visual=False)
     result = POLICIES[payload["policy"]](session)
     return episode_record(session, result, payload["policy"])
+
+
+@register_job("baseline_demo")
+def baseline_demo(payload: dict[str, Any]) -> dict[str, Any]:
+    """Run a scripted baseline and return the observation plus every (action, result) turn for SFT conversion."""
+    level = int(payload["level"])
+    split = payload.get("split", "train")
+    visual = bool(payload.get("visual", False))
+    policy_name = payload.get("policy", "staged")
+    if policy_name not in POLICIES:
+        raise KeyError(f"unknown policy {policy_name!r}; policies: {sorted(POLICIES)}")
+    task = make_task(level, payload.get("categories"), int(payload["seed"]), split)
+    session = EpisodeSession(task, visual=visual)
+    obs = session.observation()
+    turns: list[dict[str, Any]] = []
+    orig_call = session.call
+
+    def _recording_call(action: dict[str, Any]) -> dict[str, Any]:
+        res = orig_call(action)
+        turns.append({"turn": session.turns, "action": action, "result": res})
+        return res
+
+    session.call = _recording_call  # type: ignore[method-assign]
+    result = POLICIES[policy_name](session)
+    return {
+        "briefing": system_prompt(obs),
+        "observation": obs,
+        "turns": turns,
+        "record": episode_record(session, result, policy_name),
+    }
 
 
 @register_job("category_tests")
