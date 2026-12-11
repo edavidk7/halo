@@ -27,7 +27,17 @@ _ROOT = Path(__file__).resolve().parents[2]
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .pip_install("jax[cuda12]", "herculens==0.4.0", "matplotlib", "numpy", "jsonschema", "pyyaml", "openai")
+    .pip_install(
+        "jax[cuda12]",
+        "herculens==0.4.0",
+        "optax>=0.2.2",
+        "tqdm",
+        "matplotlib",
+        "numpy",
+        "jsonschema",
+        "pyyaml",
+        "openai",
+    )
     .add_local_dir(str(_ROOT / "lensenv"), remote_path="/root/lensenv")
 )
 app = modal.App(APP_NAME, image=image)
