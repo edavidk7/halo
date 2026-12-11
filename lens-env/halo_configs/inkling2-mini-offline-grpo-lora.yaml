@@ -10,7 +10,6 @@
 model_name_or_path: thinkingmachines/Inkling-2-Mini
 pad_token: "<|endoftext|>"
 moe_balancing: none
-freeze_vision_tower: true
 
 # --- LoRA (text tower attention only; PEFT computes the KL reference live by disabling adapters) ---
 use_peft: true

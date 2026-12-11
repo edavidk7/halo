@@ -274,6 +274,8 @@ def test_halo_inkling2_mini_configs_match_model_invariants():
         assert cfg["pad_token"] == "<|endoftext|>"
         assert cfg["moe_balancing"] == "none"
         assert cfg["use_peft"] is True
+        # Halo refuses freeze_vision_tower alongside adapters (PEFT already freezes the base).
+        assert not cfg.get("freeze_vision_tower", False)
         # Must target text tower `.linear` modules only (vision tower also has q/k/v_proj).
         assert "language_model" in cfg["lora_target_modules"]
         assert ".linear" in cfg["lora_target_modules"]

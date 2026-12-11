@@ -9,7 +9,6 @@
 model_name_or_path: thinkingmachines/Inkling-2-Mini
 pad_token: "<|endoftext|>"
 moe_balancing: none
-freeze_vision_tower: true
 
 # --- LoRA (text tower attention only; vision tower also names q/k/v_proj) ---
 use_peft: true
