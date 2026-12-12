@@ -1,6 +1,6 @@
 # Engineering Worklog — `ft-inkling` (`thinkingmachines/Inkling-2-Mini` on `lens-env`)
 
-Last updated: 2026-12-12 (Modal session)
+Last updated: 2026-12-12 15:15 UTC (Modal session, `level2-grpo1` in progress)
 Branch: `work` (descends from `halo/competition` tip `f46dfdbb0bd1217101ed308fd449485d0602d01e`, Halo 1.3.1)
 Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 
@@ -81,6 +81,18 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - Smoke `modal-smoke-1212e` passed all 5 stages on Modal (SFT → merge → rollouts → Offline GRPO → merge → eval; L1 eval 0.9869 on 2 episodes).
 - **Launched `level2-run2`**: `--level 2 --rounds 3 --n-demos 128 --n-rollout-seeds 64 --group-size 4 --fork-turns 1 --n-eval 48 --max-tokens 2048`. Results land in `/mnt/halo/runs/level2-run2/run_summary.json` (volume `halo-lensenv-runs`).
 
+### `level2-run2` results and the eval-harness fault (2026-12-12)
+- `level2-run2` (old harness, greedy, n=48 eval seeds, `max_tokens=2048`): base 0.473 ± 0.064 → SFT 0.338 ± 0.059 → GRPO r1 0.327 ± 0.059; r1 train rollouts (T=0.8) 0.736. Stopped by the participant after r1 (all Modal GPUs killed); artifacts stay on the volume under `runs/level2-run2`.
+- **Why the SFT demos hurt** (`sft_warmstart.jsonl`, 81 of 128 `staged` demos kept at score ≥ 0.5, kept mean 0.777): all 564 assistant turns are a bare JSON action with no reasoning; the scripted thresholds behind each escalation never appear in the transcript; one rigid template (every MAP fit 1000 steps, one VI 600-step fit, then submit; 0 `compare`). `staged` was never measured on eval seeds. SFT from scripted demos is dropped; GRPO now starts from the base model.
+- **Why greedy eval sat far below rollouts**: eval episodes averaged 7.1–9.7 invalid replies (first at turn 3) and only 21–28 of 48 submitted, against 244 of 256 for rollouts. Single-H200 repro (`runs/diag/repro1`, 6 eval seeds × {greedy, T=0.8}, raw replies logged): invalid replies are completions cut at `max_tokens`. Two kinds: long but sane reasoning (finished replies: median 666, max 1886 tokens) and repetition loops (8-gram repeat fraction median 0.67 in cut replies vs 0.00 in finished ones). Every cut reply stayed in the chat history and seeded the next one with its loop; greedy loops more than T=0.8.
+- **Fix (`c2b4949b`)**: past assistant turns keep only their JSON action (`agent_prompt.history_reply`), or a note when the reply had none, the same form replayed fork prefixes already used, so train and eval prompts match; the raw reply moves to `turn_logs[].reply`. Runs use `--max-tokens 4096`. Base eval with the fix: **0.692 ± 0.037** (n=48, greedy). Numbers from before `c2b4949b` are not comparable with later ones.
+- Known gap: `rollout_to_sft_row` now sees compacted history, so rollout SFT rows would be bare-JSON again; unused while training is GRPO-only, and must keep full replies before any rejection-sampling SFT.
+
+### `level2-grpo1` (launched 2026-12-12 ~12:50 UTC, app `ap-9CFxFgPhOqEZj3ywlae8Fm`)
+- `--mode train --level 2 --rounds 3 --n-rollout-seeds 24 --group-size 4 --fork-turns 1 --n-eval 48 --max-tokens 4096 --n-shards 1 --start-model thinkingmachines/Inkling-2-Mini --run-name level2-grpo1`: one H200 at a time (plus the CPU orchestrator), at the participant's request.
+- `eval_base` 0.6921 ± 0.037 (n=48). Round 1 rollouts: 20 of 24 seeds finished after ~1h50m at mean 0.857 (T=0.8); long episodes make a slow tail. Many groups score 0.95–0.99 across all members, so few carry an advantage; if round 1 gives too few informative groups, oversample hard seeds or failing L2 categories.
+- RCI (`rci4`, SLURM, H200 NVL) was tried and dropped: no Docker (Apptainer only), a 30-min interactive job and a full queue (23 of 24 GPUs busy). `~/personal/apptainer/` there holds `halo-hopper-1.3.1.sif` and `vllm-inkling2.sif` (vLLM 0.34.0rc1.dev1133); the repo clone is `~/personal/halo-private`.
+
 ## 3. Environment & Infrastructure Notes
 
 - **`rci4` (`/mnt/personal/korcadav/`)**:
@@ -98,24 +110,14 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 ## 4. What Is Left To Do — Both Environments (Priority Order)
 
 ### A. Lensing Environment (`lens-env` — on `work`, Path 1 Iterative Offline RL for `Inkling-2-Mini`)
-1. **Verify `merge_peft_adapters.py` + Modal end-to-end smoke**:
-   - Run from a terminal with direct Modal gRPC access:
-     `MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run lens-env/scripts/run_halo_modal.py --mode smoke`
-   - Confirms stock Halo 1.3.1 image (`halo:hopper-1.3.1`), T4 `LensSessionWorker`, `merge_peft_adapters.py` bf16 merge on `Inkling-2-Mini`, live multimodal rollout, Offline GRPO-VLM, and held-out eval all pass together.
-2. **Re-validate `lens-env` physics readiness after blocker fixes (`38c5182e`)**:
-   - Re-run Level-2 and Level-3 category tests (especially E & H) and baselines (`oracle`, `staged`, `oneshot`) with the bounded-WLS solve.
-   - Verify real Hubble eval runs cleanly end-to-end with the shortened `psf_summary`.
-3. **Establish base `Inkling-2-Mini` score (`result.baseline`)**:
-   - Run `lensenv.rollout_collect eval` on held-out `split="eval"` seeds (`--temperature 0.0 --max-tokens 1536 --level 2 --n-episodes 24`, plus 3 seeds / real Hubble if evaluated).
-4. **Run full Halo training loop (Level 2, or Level 2 + 3)**:
-   - Generate ~100–300 train-split SFT demos (`staged`/`oracle` baselines + optional filtered teacher rollouts; record any teacher in `finetune.generated_with`).
-   - Run cold-start Halo SFT-VLM (`scripts/training/sft.py` with `lens-env/halo_configs/inkling2-mini-sft-lora.yaml`) → merge bf16 → eval on held-out `split="eval"`.
-   - Run 2–3 rounds of Iterative Offline GRPO-VLM (`lensenv.rollout_collect rollouts --fork-turns 1` + `scripts/training/grpo/offline.py` with `lens-env/halo_configs/inkling2-mini-offline-grpo-lora.yaml`) → merge → eval each round.
-   - *(Throughput tip: HF `generate` is ~25s/turn on 1× H200; shard `--start-seed` across 2–4 GPUs for rollout collection, then concatenate JSONLs before training.)*
+Done: Modal end-to-end smoke, physics re-validation, vLLM sampling, eval-harness fix, base eval (0.692 ± 0.037, L2, n=48).
+1. **Finish `level2-grpo1`** (in progress): 3 GRPO rounds from base, `eval_round{r}` after each; the trained model must beat 0.692 on the same 48 seeds. If a round's groups are mostly ties, rerun with harder seeds or more forks.
+2. **`lens-env/scripts/eval_local.sh`**: the one-command local eval for judges (vLLM Inkling 2 image + JAX venv, 1 H200, 48 eval seeds, base or trained model).
+3. **Private HF repos under `dave7k`**: vLLM-ready model (release layout with trained attention swapped in), training data (rollouts / GRPO rows), eval seed spec; public only when the participant says so.
+4. **Optional if time allows**: eval the trained model at T=0.8 too; L3 training.
 
-### B. Dan's 3D Optical Black-Box Environment (`optical_black_box` — on `origin/dan_experiments`, `a99b12ec`)
-1. **Fix branch ancestry (competition blocker)**:
-   - Cherry-pick `a99b12ec` onto a branch descending from `origin/work` (never leave competition work rooted at `main`).
+### B. Dan's 3D Optical Black-Box Environment (`optical_black_box` — on `work` as `7d07fff2`, cherry-picked from `a99b12ec`)
+1. **Branch ancestry**: done (`7d07fff2` on `work`). Stretch goal given the cutoff; lens-env comes first.
 2. **Fix 4 code/eval bugs in `halo/environments/tasks/optics/` & `scripts/environments/`**:
    - **Deterministic RNG**: replace process-salted Python `hash(...)` in `halo/environments/tasks/optics/environment.py` (line 229) with `hashlib.sha256` so Ray actors and repeated evals share identical noise.
    - **Unify prompt & tool loop**: remove the duplicated `_SYSTEM_PROMPT`/tool loop in `scripts/environments/benchmark_optics.py` (which already drifted on `center_u_mm`/`center_v_mm` decentering) and route eval through `OpticalBlackBoxEnvironment` / `scripts/environments/inference/eval_env.py --env_type optical_black_box`.
