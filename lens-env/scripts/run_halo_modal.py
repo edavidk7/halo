@@ -19,9 +19,13 @@ with the same `--run-name` reuses every finished stage in the volume.
 """
 
 
+import contextlib
 import gc
 import json
+import os
 import subprocess
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +55,13 @@ jax_image = (
 halo_hopper_image = (
     modal.Image.from_registry("public.ecr.aws/whitecircle/halo:hopper-1.3.1")
     .entrypoint([])
-    .pip_install("modal>=1.0", "jsonschema>=4.0", "pyyaml>=6.0")
+    .pip_install("modal>=1.0", "jsonschema>=4.0", "pyyaml>=6.0", "uv")
+    # lensenv's JAX stack in its own venv, so it shares the H200 with the policy without touching Halo's packages.
+    .run_commands(
+        "uv venv --python 3.12 /opt/jaxenv",
+        "uv pip install --python /opt/jaxenv/bin/python 'jax[cuda12]' herculens==0.4.0 'optax>=0.2.2' tqdm "
+        "'matplotlib>=3.7' 'numpy>=1.24' 'jsonschema>=4.0' 'pyyaml>=6.0'",
+    )
     .env(
         {
             "PYTHONPATH": "/workspace:/workspace/lens-env",
@@ -102,6 +112,43 @@ class _AppModalRunner:
 
     def call(self, job: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._worker.call.remote(job, payload)
+
+
+@contextlib.contextmanager
+def _colocated_lens_server(port: int = 8765) -> Iterator[Any]:
+    """Run lensenv's HTTP server on this container's GPU from the JAX venv and yield an `HTTPRunner` to it.
+
+    A shard that waited on its own T4 worker held its H200 meanwhile, so once the account's GPU limit was reached
+    every shard waited on a T4 that could not start. JAX takes memory on demand beside the policy.
+    """
+    from lensenv.runner.http import HTTPRunner  # noqa: PLC0415 - resolved inside Modal container
+
+    env = {
+        **os.environ,
+        "PYTHONPATH": "/workspace/lens-env",
+        "JAX_ENABLE_X64": "1",
+        "JAX_COMPILATION_CACHE_DIR": "/mnt/halo/jax_compile",
+        "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+    }
+    server = subprocess.Popen(
+        ["/opt/jaxenv/bin/python", "-m", "lensenv.runner.http", "--host", "127.0.0.1", "--port", str(port)], env=env
+    )
+    runner = HTTPRunner(f"http://127.0.0.1:{port}", timeout=1800.0)
+    try:
+        for _ in range(600):
+            if server.poll() is not None:
+                raise RuntimeError(f"lensenv server exited with code {server.returncode} before it was healthy")
+            try:
+                runner.call("health", {})
+                break
+            except Exception:  # noqa: BLE001 - not listening yet
+                time.sleep(1.0)
+        else:
+            raise RuntimeError("lensenv server did not answer /health within 600 s")
+        yield runner
+    finally:
+        server.terminate()
+        server.wait(timeout=30)
 
 
 def _write_yaml_override(template: Path, out_yaml: Path, updates: dict[str, Any]) -> Path:
@@ -366,14 +413,18 @@ def eval_shard(
     volume.reload()
     client = build_client("transformers", model, temperature=0.0, max_tokens=max_tokens)
     records: list[dict[str, Any]] = []
-    for seed in seeds:
-        seed_dir = Path(out_dir) / f"seed{seed}"
-        evaluate_policy_remote(
-            _AppModalRunner(shard), client, level=level, n_episodes=1, start_seed=seed,
-            split="eval", visual=visual, out_dir=seed_dir,
-        )
-        records.extend(read_jsonl(seed_dir / "eval_episodes.jsonl"))
-        volume.commit()
+    with _colocated_lens_server() as runner:
+        for seed in seeds:
+            seed_dir = Path(out_dir) / f"seed{seed}"
+            done = seed_dir / "eval_episodes.jsonl"
+            if not done.exists():
+                evaluate_policy_remote(
+                    runner, client, level=level, n_episodes=1, start_seed=seed,
+                    split="eval", visual=visual, out_dir=seed_dir,
+                )
+                volume.commit()
+            records.extend(read_jsonl(done))
+            print(f"[eval_shard {shard}] seed {seed}: reward {records[-1]['reward']}", flush=True)
     return records
 
 
@@ -388,10 +439,12 @@ def rollout_shard(
 
     volume.reload()
     client = build_client("transformers", model, temperature=temperature, max_tokens=max_tokens)
-    res = collect_policy_rollouts(
-        _AppModalRunner(shard), client, level=level, seeds=seeds, group_size=group_size,
-        split="train", visual=visual, fork_turns=fork_turns, out_dir=out_dir,
-    )
+    with _colocated_lens_server() as runner:
+        res = collect_policy_rollouts(
+            runner, client, level=level, seeds=seeds, group_size=group_size,
+            split="train", visual=visual, fork_turns=fork_turns, out_dir=out_dir,
+        )
+    print(f"[rollout_shard {shard}] {res['n_rollouts']} rollouts, mean reward {res['mean_reward']}", flush=True)
     volume.commit()
     return res
 

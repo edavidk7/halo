@@ -62,6 +62,16 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - **Verified on Modal (smoke run `modal-smoke-1212c`)**: T4 demos, Halo SFT-VLM on H200 (2 steps, `train_loss 0.4748`, 29 s), `merge_peft_adapters.py` bf16 merge of Inkling-2-Mini, live multimodal rollouts against the T4 worker. Offline GRPO and eval re-verifying in `modal-smoke-1212d`.
 - **New modes** in `lens-env/scripts/run_halo_modal.py`: `--mode train` (remote orchestrator; eval / demo / rollout shards fanned over `--n-shards` H200s; resumes finished stages by `--run-name`) and `--mode eval --model <hub id or /mnt/halo path>` (the single-command eval).
 
+### Physics re-validation after `38c5182e` (Modal T4, 2026-12-12)
+- Category tests (`category_tests`, 6 pairs each): every Level-2 (A–G) and Level-3 (A–H) category is `ready`, with BIC separation 1.0 everywhere except L3-H 0.833. Weakest threshold accuracy: L3-B 0.583, L3-E 0.583, L3-H 0.5. Fits take 5–30 s each on a T4.
+- `staged` baseline, Level 2, `split="train"`, 12 episodes: mean score 0.5937 ± 0.0667, claim accuracy 0.736 (per category: A 0.583, B 0.75, C 1.0, D 0.25, E 0.583, F 0.917, G 0.917).
+- Not measured yet: the eval-split `oracle` / `staged` / `oneshot` baselines for Levels 2 and 3 (preempted twice and then stopped).
+
+### Modal GPU-quota deadlock (fixed)
+- Each H200 eval/rollout shard used to call its own T4 `LensSessionWorker`. With 8 shards plus other jobs, the T4 containers queued behind the account's GPU limit while the H200s held theirs, and no episode ever started.
+- Shards now run `lensenv.runner.http` inside their own container from a separate JAX venv (`/opt/jaxenv`, `XLA_PYTHON_CLIENT_PREALLOCATE=false`) and talk to it over `HTTPRunner`: one GPU per shard. Only demo collection (CPU container) still calls the T4 worker.
+- HF `generate` on Mini is launch-bound (policy process ~95% CPU, GPU ~22%) because decode runs eager attention over 48 layer calls a token; per-episode time decides the rollout budget.
+
 ## 3. Environment & Infrastructure Notes
 
 - **`rci4` (`/mnt/personal/korcadav/`)**:
