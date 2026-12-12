@@ -375,7 +375,10 @@ def run_episode(
     thinking_level: str | None = None,
     episode_timeout_s: float = 120.0,
     per_turn_timeout_s: float = 45.0,
+    record_messages: bool = False,
 ) -> dict[str, Any]:
+    """Play one box and grade the model's answer. ``record_messages`` (openai provider) keeps each turn's raw reply,
+    reasoning included, and the conversation as the model last saw it, for building training groups."""
     t0 = time.monotonic()
     deadline = t0 + episode_timeout_s
     spec = OpticalBlackBoxSpec.from_dict(row["box_spec"])
@@ -435,6 +438,8 @@ def run_episode(
             break
 
         turn_record: dict[str, Any] = {"turn": turn + 1, "text": text, "tool_calls": [], "usage": meta.get("usage", {})}
+        if record_messages and provider == "openai":
+            turn_record["raw_message"] = meta["raw_message"]
         if not calls:
             # Allow final JSON answer in text if model stopped without tool call.
             parsed = _extract_json_dict(text)
@@ -526,7 +531,9 @@ def run_episode(
 
     grade = grade_hypothesis(spec, submission)
     elapsed_s = round(time.monotonic() - t0, 2)
+    recorded = {"messages": openai_messages} if record_messages and provider == "openai" else {}
     return {
+        **recorded,
         "id": row.get("id"),
         "difficulty": row.get("difficulty", "medium"),
         "provider": provider,

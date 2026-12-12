@@ -27,7 +27,11 @@ MODEL_ID = "thinkingmachines/Inkling-2-Mini"
 SERVED_MODEL_NAME = "inkling2-mini"
 VLLM_PORT = 8000
 
-image = modal.Image.from_registry(VLLM_IMAGE_URI)
+image = (
+    modal.Image.from_registry(VLLM_IMAGE_URI)
+    .entrypoint([])
+    .env({"HF_HOME": "/hf_cache"})
+)
 hf_cache = modal.Volume.from_name("halo-inkling2-mini-hf-cache", create_if_missing=True)
 
 app = modal.App(APP_NAME)
@@ -36,7 +40,7 @@ app = modal.App(APP_NAME)
 @app.function(
     image=image,
     gpu="H200",
-    volumes={"/root/.cache/huggingface": hf_cache},
+    volumes={"/hf_cache": hf_cache},
     scaledown_window=300,  # auto-stop after 5 min idle to protect credits
     timeout=1800,
 )

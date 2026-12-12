@@ -38,4 +38,4 @@ The system prompt lives in `optics/prompts.py`, which imports no torch, so scrip
 - tool arguments that are not valid JSON come back to the model as an argument error;
 - an episode that ends without a submission gets one last turn prefilled into its JSON answer (`forced_submit` on the record), so every episode is graded on the model's own conclusion.
 
-`scripts/environments/modal_optics_eval.py` runs it on one Modal H200 against vLLM with the `inkling` tool-call and reasoning parsers.
+`scripts/environments/modal_optics_grpo.py --mode eval` runs it on one Modal H200 against vLLM with the `inkling` tool-call and reasoning parsers.
