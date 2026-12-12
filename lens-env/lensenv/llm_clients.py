@@ -94,6 +94,23 @@ class TinkerClient:
         return content if isinstance(content, str) else "".join(p.get("text", "") for p in content)
 
 
+def _load_vlm(model: str, dtype: Any, device_map: str, auto_cls: Any) -> Any:
+    """Load a VLM through Halo's frozen-model path when Halo is importable, else stock `from_pretrained`.
+
+    Halo's path applies the family patches and the family's own attention kernel: Inkling 2's stock eager attention
+    builds a fp32 [heads, T, T] score matrix, which runs out of memory on multi-image prompts on one H200.
+    """
+    try:
+        from halo.model_loading.parallel.frozen_models import (  # noqa: PLC0415 - Halo image only
+            load_frozen_auxiliary_model,
+        )
+    except ImportError:
+        return auto_cls.from_pretrained(model, dtype=dtype, device_map=device_map)
+    return load_frozen_auxiliary_model(
+        model, dtype=dtype, trust_remote_code=False, is_vlm=True, device_map=device_map, download_tag=None
+    )
+
+
 class TransformersClient:
     """Samples locally from a HuggingFace checkpoint (and optional PEFT LoRA adapter) inside the Halo image.
 
@@ -128,7 +145,7 @@ class TransformersClient:
         if self._is_vlm:
             self._processor = AutoProcessor.from_pretrained(model)
             self._tokenizer = getattr(self._processor, "tokenizer", self._processor)
-            base_model = AutoModelForImageTextToText.from_pretrained(model, dtype=torch_dtype, device_map=device_map)
+            base_model = _load_vlm(model, torch_dtype, device_map, AutoModelForImageTextToText)
         else:
             self._processor = None
             self._tokenizer = AutoTokenizer.from_pretrained(model)

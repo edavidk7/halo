@@ -11,6 +11,9 @@ Usage (from your local terminal, authenticated with `modal setup`):
         --level 2 --rounds 2 --n-demos 128 --n-rollout-seeds 32 --group-size 4 --fork-turns 1 --n-eval 24 \
         --n-shards 8 --run-name level2-run1
 
+    MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run lens-env/scripts/run_halo_modal.py --mode eval --level 2 \
+        --model thinkingmachines/Inkling-2-Mini --n-eval 24 --run-name base-l2
+
 `--mode train` runs a remote orchestrator that fans eval, demo and rollout shards out over H200 containers; a rerun
 with the same `--run-name` reuses every finished stage in the volume.
 """
@@ -445,6 +448,12 @@ def _eval_all(model: str, level: int, n_eval: int, visual: bool, max_tokens: int
     return report
 
 
+@app.function(image=halo_hopper_image, volumes={"/mnt/halo": volume}, timeout=12 * 3600)
+def run_eval(model: str, level: int, n_eval: int, visual: bool, max_tokens: int, n_shards: int, name: str) -> dict:
+    """Greedy held-out eval of one model (Hub ID or volume path) over the first `n_eval` eval-split seeds."""
+    return _eval_all(model, level, n_eval, visual, max_tokens, _RUNS / "evals" / name, n_shards)
+
+
 @app.function(image=halo_hopper_image, volumes={"/mnt/halo": volume}, timeout=24 * 3600)
 def orchestrate_train(
     level: int, visual: bool, rounds: int, n_demos: int, demo_policy: str, n_rollout_seeds: int,
@@ -549,9 +558,12 @@ def main(
     n_shards: int = 8,
     base_eval: bool = True,
     start_model: str = "",
+    model: str = BASE_MODEL,
     run_name: str = "modal-smoke",
 ) -> None:
-    if mode == "smoke":
+    if mode == "eval":
+        res = run_eval.remote(model, level, n_eval, visual, max_tokens, n_shards, run_name)
+    elif mode == "smoke":
         res = run_halo_pipeline.remote(
             mode=mode, level=level, visual=visual, rounds=rounds, n_demos=n_demos,
             n_rollout_seeds=n_rollout_seeds, group_size=group_size, fork_turns=fork_turns,
@@ -565,5 +577,5 @@ def main(
             start_model=start_model,
         )
     else:
-        raise ValueError(f"unknown mode {mode!r}; use 'smoke' or 'train'")
+        raise ValueError(f"unknown mode {mode!r}; use 'smoke', 'train' or 'eval'")
     print(json.dumps(res, indent=2))
