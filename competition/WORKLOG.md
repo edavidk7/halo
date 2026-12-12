@@ -1,6 +1,6 @@
 # Engineering Worklog — `ft-inkling` (`thinkingmachines/Inkling-2-Mini` on `lens-env`)
 
-Last updated: 2026-12-12
+Last updated: 2026-12-12 (Modal session)
 Branch: `work` (descends from `halo/competition` tip `f46dfdbb0bd1217101ed308fd449485d0602d01e`, Halo 1.3.1)
 Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 
@@ -50,6 +50,17 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
   - Halo SFT-VLM (`scripts/training/sft.py`): 2 steps on 4,881-token visual rows in 18.5s (`loss 0.5171 -> 0.4743`, token acc `94.6% -> 95.2%`), saved 15 MB PEFT adapter.
   - Live multimodal rollout (`TransformersClient` + Stage A LoRA ↔ `HTTPRunner` on same H200 with `XLA_PYTHON_CLIENT_PREALLOCATE=false`): executed live `SIS` → `SIE+SHEAR` → `SUBHALO` fits from lens PNGs.
   - Halo Offline GRPO-VLM (`scripts/training/grpo/offline.py`): 2 steps on image-in-prompt groups in 8.4s (`loss 0.6428 / -0.6353`, `kl 0.0054`, completed cleanly).
+
+### Modal bring-up (2026-12-12, `06da3bed` and later)
+- **Modal works from the agent shell** (`modal profile current` = `edavidk7`); no separate terminal needed.
+- **Fixed on the way to a working Modal run**:
+  - Eval seeds are absolute (`levels.yaml`: train `[0, 1e6)`, eval `[1e6, 2e6)`); `evaluate_policy_remote` defaulted `start_seed=0` on `split="eval"`, which `check_seed` refuses. It now defaults to the split's first seed.
+  - `LensSessionWorker` keeps sessions in container memory: each caller now binds its own `shard` parameter (own container pool) and `scaledown_window=1800`, so `session_step` always reaches its session.
+  - `run_halo_modal.py` computed `parents[2]` of its own path at import, which fails inside the container (`/root`); local paths are now resolved only when `modal.is_local()`.
+  - Smoke Offline GRPO with 1 live group failed Halo's train/test split; smoke tops up to 4 groups, the orchestrator refuses a round with < 2 groups.
+  - Base eval OOMed on 1× H200 (`eager_attention_forward` fp32 `[heads, T, T]` on multi-image prompts). `TransformersClient` now loads VLMs via Halo's `load_frozen_auxiliary_model` (family patches + `inkling2_relative_flex` prefill).
+- **Verified on Modal (smoke run `modal-smoke-1212c`)**: T4 demos, Halo SFT-VLM on H200 (2 steps, `train_loss 0.4748`, 29 s), `merge_peft_adapters.py` bf16 merge of Inkling-2-Mini, live multimodal rollouts against the T4 worker. Offline GRPO and eval re-verifying in `modal-smoke-1212d`.
+- **New modes** in `lens-env/scripts/run_halo_modal.py`: `--mode train` (remote orchestrator; eval / demo / rollout shards fanned over `--n-shards` H200s; resumes finished stages by `--run-name`) and `--mode eval --model <hub id or /mnt/halo path>` (the single-command eval).
 
 ## 3. Environment & Infrastructure Notes
 
