@@ -175,7 +175,7 @@ def _grade_port_params(pred: dict[str, Any], target: PortElement) -> float:
 def grade_hypothesis(spec: OpticalBlackBoxSpec, submission: dict[str, Any] | None) -> OpticsGrade:
     """Grade a submitted hypothesis dictionary against the ground-truth ``OpticalBlackBoxSpec``."""
     if not isinstance(submission, dict):
-        return OpticsGrade(0.0, 0.0, 0.0, 0.0, {s: 0.0 for s in ("center", *PORT_NAMES)})
+        return OpticsGrade(0.0, 0.0, 0.0, 0.0, dict.fromkeys(("center", *PORT_NAMES), 0.0))
 
     center_score = _grade_central_element(submission.get("center"), spec.center)
     ports_pred = submission.get("ports")

@@ -27,6 +27,12 @@ from halo.environments.tasks.optics.geometry import (
 from halo.environments.tasks.optics.simulator import LaserExperiment, simulate_experiment
 
 Difficulty = Literal["easy", "medium", "hard"]
+Split = Literal["train", "eval"]
+
+# Box seeds of a split lie in [offset, offset + SPLIT_SEED_SPAN): train and eval never share a box seed.
+SPLIT_SEED_SPAN: int = 1_000_000_000
+SPLIT_SEED_OFFSETS: dict[Split, int] = {"train": 0, "eval": SPLIT_SEED_SPAN}
+_BOX_SEED_STRIDE: int = 9973
 
 # All 12 orthogonal port pairs (each corresponds to one 45-degree planar coupler orientation in 3D).
 _ORTHOGONAL_COUPLING_PAIRS: tuple[tuple[PortName, PortName], ...] = (
@@ -464,13 +470,21 @@ def generate_dataset_rows(
     seed: int = 0,
     difficulties: tuple[Difficulty, ...] = ("easy", "medium", "hard"),
     max_experiments_by_difficulty: dict[Difficulty, int] | None = None,
+    split: Split = "train",
 ) -> list[dict[str, Any]]:
-    """Build a list of Halo dataset rows (``prompt``, ``answer``, ``box_spec``, ``difficulty``)."""
+    """Build Halo dataset rows (``prompt``, ``answer``, ``box_spec``, ``difficulty``, ``seed``, ``split``) of `split`.
+
+    Raises ValueError when a box seed would leave the split's seed range, where it could collide with the other split.
+    """
+    last = seed + (num_examples - 1) * _BOX_SEED_STRIDE
+    if seed < 0 or last >= SPLIT_SEED_SPAN:
+        raise ValueError(f"box seeds {seed}..{last} leave [0, {SPLIT_SEED_SPAN}); lower seed or num_examples")
     budgets = max_experiments_by_difficulty or {"easy": 12, "medium": 16, "hard": 20}
     rows: list[dict[str, Any]] = []
     for idx in range(num_examples):
         diff = difficulties[idx % len(difficulties)]
-        spec = generate_optical_box(seed=seed + idx * 9973, difficulty=diff)
+        box_seed = SPLIT_SEED_OFFSETS[split] + seed + idx * _BOX_SEED_STRIDE
+        spec = generate_optical_box(seed=box_seed, difficulty=diff)
         spec_dict = spec.to_dict()
         rows.append(
             {
@@ -479,6 +493,8 @@ def generate_dataset_rows(
                 "box_spec": spec_dict,
                 "difficulty": diff,
                 "max_experiments": budgets[diff],
+                "seed": box_seed,
+                "split": split,
             }
         )
     return rows

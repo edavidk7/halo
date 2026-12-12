@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 """Physics, compounding, generator, and symmetry-grading tests for the 3D optical black-box."""
 
+from typing import get_args
+
 import numpy as np
 import pytest
 
@@ -11,6 +13,9 @@ from halo.environments.tasks.optics.elements import (
     coupling_normal,
 )
 from halo.environments.tasks.optics.generator import (
+    SPLIT_SEED_OFFSETS,
+    SPLIT_SEED_SPAN,
+    Split,
     estimate_min_experiments,
     generate_dataset_rows,
     generate_optical_box,
@@ -18,8 +23,14 @@ from halo.environments.tasks.optics.generator import (
 )
 from halo.environments.tasks.optics.geometry import PORT_FRAMES, PORT_NAMES
 from halo.environments.tasks.optics.grading import grade_hypothesis
-from halo.environments.tasks.optics.simulator import INPUT_POWER_MW, LaserExperiment, simulate_experiment
+from halo.environments.tasks.optics.simulator import (
+    INPUT_POWER_MW,
+    LaserExperiment,
+    build_noise_rng,
+    simulate_experiment,
+)
 
+PINNED_EMPTY_BOX_NOISE = 0.505118
 
 def test_port_frames_are_right_handed_orthonormal():
     for port in PORT_NAMES:
@@ -445,3 +456,24 @@ def test_estimate_min_experiments_benchmark_nine_box_invariants():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_noise_rng_is_fixed_by_the_box_alone():
+    spec = generate_optical_box(seed=7, difficulty="hard")
+    a = build_noise_rng(spec).normal(size=4)
+    assert np.array_equal(a, build_noise_rng(OpticalBlackBoxSpec.from_dict(spec.to_dict())).normal(size=4))
+    assert not np.array_equal(a, build_noise_rng(spec, noise_seed=1).normal(size=4))
+    # Pinned: a process-salted seed (Python's str hash) would change this value from run to run.
+    assert round(float(build_noise_rng(OpticalBlackBoxSpec()).normal()), 6) == PINNED_EMPTY_BOX_NOISE
+
+
+def test_train_and_eval_splits_draw_disjoint_boxes():
+    assert set(SPLIT_SEED_OFFSETS) == set(get_args(Split))
+    train = generate_dataset_rows(num_examples=6, seed=42, split="train")
+    evals = generate_dataset_rows(num_examples=6, seed=42, split="eval")
+    assert all(0 <= r["seed"] < SPLIT_SEED_SPAN for r in train)
+    assert all(SPLIT_SEED_SPAN <= r["seed"] < 2 * SPLIT_SEED_SPAN for r in evals)
+    assert {r["split"] for r in train} == {"train"} and {r["split"] for r in evals} == {"eval"}
+    assert not {str(r["box_spec"]) for r in train} & {str(r["box_spec"]) for r in evals}
+    with pytest.raises(ValueError, match="leave"):
+        generate_dataset_rows(num_examples=2, seed=SPLIT_SEED_SPAN - 1)

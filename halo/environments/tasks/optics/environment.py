@@ -6,18 +6,15 @@ from typing import Any
 
 import numpy as np
 
-from halo.environments.episodes.episode_keys import ANSWER_KEY, COMPLETED_KEY, CONTEXT_KEY
+from halo.environments.episodes.episode_keys import ANSWER_KEY, COMPLETED_KEY
 from halo.environments.episodes.episode_scoring import EpisodeGrade
 from halo.environments.episodes.messages import StepOutcome, Trajectory
 from halo.environments.protocols.native_tool_use import NativeToolUseEnvironment
-from halo.environments.tasks.optics.elements import (
-    CENTRAL_ELEMENT_TYPES,
-    PORT_ELEMENT_TYPES,
-    OpticalBlackBoxSpec,
-)
+from halo.environments.tasks.optics.elements import OpticalBlackBoxSpec
 from halo.environments.tasks.optics.geometry import PORT_NAMES
 from halo.environments.tasks.optics.grading import OpticsGrade, grade_hypothesis
-from halo.environments.tasks.optics.simulator import LaserExperiment, simulate_experiment
+from halo.environments.tasks.optics.prompts import SYSTEM_PROMPT
+from halo.environments.tasks.optics.simulator import LaserExperiment, build_noise_rng, simulate_experiment
 from halo.environments.tools.definitions import NativeTool, NativeToolRegistry, ToolParameter
 
 _SPEC_KEY = "optics_box_spec"
@@ -28,33 +25,6 @@ _GRADE_KEY = "optics_grade"
 _DEFAULT_EXPERIMENT_BUDGET = 16
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
-
-_OPTICS_SYSTEM_PROMPT = (
-    "You are an experimental physicist investigating a sealed 3D cubic optical black-box.\n"
-    "You cannot open the box and have no external calculator; reason carefully from first-principles optics.\n\n"
-    "Coordinate system:\n"
-    "- The cube is centered at (0, 0, 0) with faces at +/-50 mm along x, y, z.\n"
-    "- Six circular ports (radius 12 mm) sit on faces: +x, -x, +y, -y, +z, -z.\n"
-    "- Each port p has a right-handed local transverse frame (u, v, normal) with outward normal:\n"
-    "  +x: u=+y, v=+z | -x: u=-y, v=+z | +y: u=-x, v=+z | -y: u=+x, v=+z | +z: u=+x, v=+y | -z: u=+x, v=-y.\n"
-    "- Angles in a port's (u, v) plane are measured in degrees from +u toward +v.\n\n"
-    "Possible elements:\n"
-    f"- Central slot (`center`, at origin): {', '.join(CENTRAL_ELEMENT_TYPES)}.\n"
-    "  * mirror: `normal` [nx, ny, nz]\n"
-    "  * beamsplitter: `normal` [nx, ny, nz], `reflectance` in (0, 1)\n"
-    "  * polarizing_beamsplitter: `normal` [nx, ny, nz] (transmits p-pol, reflects s-pol)\n"
-    "  * prism: equilateral glass prism (n(650nm)~1.515, n(532nm)~1.519, n(450nm)~1.525), "
-    "`prism_axis` ('x'|'y'|'z'), `orientation_deg` (0-120 deg)\n"
-    f"- Port slots (+x, -x, +y, -y, +z, -z, at `distance_mm` in [15, 40] mm from origin): {', '.join(PORT_ELEMENT_TYPES)}.\n"
-    "  * lens: `distance_mm`, `focal_length_mm` (+ convex, - concave)\n"
-    "  * polarizer: `angle_deg` (transmission axis in [0, 180))\n"
-    "  * waveplate: `angle_deg` (fast axis in [0, 180)), `retardance_deg` (90 or 180)\n"
-    "  * single_slit: `distance_mm`, `angle_deg` (slit axis), `slit_width_mm`\n"
-    "  * diffraction_grating: `distance_mm`, `angle_deg` (stripe direction), `grating_pitch_mm`\n"
-    "  * pinhole: `distance_mm`, `pinhole_diameter_mm`\n\n"
-    "Design adaptive `fire_laser` measurements within your budget to disambiguate every element and measure its "
-    "properties accurately. When ready, call `submit_hypothesis` with your complete JSON diagnosis."
-)
 
 
 def _extract_json_dict(text: str) -> dict[str, Any] | None:
@@ -218,7 +188,7 @@ class OpticalBlackBoxEnvironment(NativeToolUseEnvironment):
         tool_budgets.setdefault("fire_laser", self.default_max_experiments)
         super().__init__(
             tool_registry=build_optics_tools(),
-            system_prompt=system_prompt or _OPTICS_SYSTEM_PROMPT,
+            system_prompt=system_prompt or SYSTEM_PROMPT,
             tool_budgets=tool_budgets,
             **kwargs,
         )
@@ -233,9 +203,7 @@ class OpticalBlackBoxEnvironment(NativeToolUseEnvironment):
             )
         spec = OpticalBlackBoxSpec.from_dict(spec_raw)
         trajectory.info[_SPEC_KEY] = spec
-        # Deterministic per-episode RNG derived from noise_seed and prompt/spec hash.
-        seed = abs(hash((self.noise_seed, json.dumps(spec.to_dict(), sort_keys=True)))) % (2**32)
-        trajectory.info[_RNG_KEY] = np.random.default_rng(seed)
+        trajectory.info[_RNG_KEY] = build_noise_rng(spec, self.noise_seed)
         trajectory.info[_EXPERIMENTS_KEY] = 0
         # Allow per-row experiment budget override from dataset context.
         row_budget = ctx.get("max_experiments")

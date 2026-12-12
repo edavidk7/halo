@@ -1,5 +1,7 @@
 """3D compounding optical simulator: ray tracing, Gaussian ABCD beams, 3D Jones polarization, and diffraction."""
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -998,6 +1000,12 @@ def trace_experiment_with_rays(
     }
 
 
+def build_noise_rng(spec: OpticalBlackBoxSpec, noise_seed: int = 0) -> np.random.Generator:
+    """The detector-noise generator of one box: the same box and `noise_seed` give the same noise in any process."""
+    key = f"{noise_seed}:{json.dumps(spec.to_dict(), sort_keys=True)}".encode()
+    return np.random.default_rng(int.from_bytes(hashlib.sha256(key).digest()[:8], "little"))
+
+
 def simulate_experiment(
     spec: OpticalBlackBoxSpec,
     experiment: LaserExperiment,
@@ -1017,7 +1025,7 @@ def simulate_experiment(
         }
 
     port_peaks: dict[PortName, list[_RawPeak]] = {p: [] for p in PORT_NAMES}
-    port_missed: dict[PortName, float] = {p: 0.0 for p in PORT_NAMES}
+    port_missed: dict[PortName, float] = dict.fromkeys(PORT_NAMES, 0.0)
 
     for beam in initial_beams:
         for port_out, beam_at_face in _trace_single_beam(beam, spec):

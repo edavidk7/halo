@@ -34,7 +34,8 @@ from halo.environments.tasks.optics.generator import Difficulty, generate_datase
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate 3D Optical Black-Box JSONL dataset")
     parser.add_argument("--num_examples", type=int, default=30, help="Total number of puzzles to generate")
-    parser.add_argument("--seed", type=int, default=42, help="Base random seed")
+    parser.add_argument("--seed", type=int, default=42, help="Base random seed within the split")
+    parser.add_argument("--split", default="train", choices=["train", "eval"], help="Disjoint box-seed range to draw from")
     parser.add_argument(
         "--difficulties",
         nargs="+",
@@ -58,12 +59,13 @@ def main() -> None:
         seed=args.seed,
         difficulties=tuple(args.difficulties),  # type: ignore[arg-type]
         max_experiments_by_difficulty=budgets,
+        split=args.split,
     )
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", encoding="utf-8") as f:
         for idx, row in enumerate(rows):
-            row["id"] = f"optics_{row['difficulty']}_{idx:04d}"
+            row["id"] = f"optics_{args.split}_{row['difficulty']}_{idx:04d}"
             f.write(json.dumps(row) + "\n")
 
     diff_counts = Counter(r["difficulty"] for r in rows)
