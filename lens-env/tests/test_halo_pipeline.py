@@ -23,6 +23,7 @@ from lensenv.rollout_collect import (
     collect_baseline_sft,
     collect_policy_rollouts,
     evaluate_policy_remote,
+    evaluate_seeds,
 )
 
 TINY_PNG_BYTES = b"\x89PNG\r\n\x1a\nfake-png-payload"
@@ -290,3 +291,24 @@ def test_halo_inkling2_mini_configs_match_model_invariants():
     assert grpo["use_chunked_grpo_logprobs"] is True
     assert grpo["generate_eval_examples"] is False
     assert "num_eval_examples" not in grpo
+
+
+class _UnusableClient:
+    name = "unusable"
+
+    def complete(self, messages):
+        raise AssertionError("a finished seed must be read back, not replayed")
+
+
+def test_evaluate_seeds_runs_in_parallel_and_resumes(tmp_path):
+    seeds = [1_000_000, 1_000_001, 1_000_002]
+    report = evaluate_seeds([_StubRunner(), _StubRunner()], _AlternatingClient(), level=1, seeds=seeds,
+                            visual=False, parallel=2, out_dir=tmp_path / "eval")
+    assert report["n_episodes"] == 3
+    assert sorted(report["rewards"]) == seeds
+    assert all((tmp_path / "eval" / f"seed{s}" / "eval_episodes.jsonl").exists() for s in seeds)
+
+    again = evaluate_seeds([_StubRunner()], _UnusableClient(), level=1, seeds=seeds, visual=False, parallel=2,
+                           out_dir=tmp_path / "eval")
+    assert again["rewards"] == report["rewards"]
+    assert again["mean_reward"] == report["mean_reward"]

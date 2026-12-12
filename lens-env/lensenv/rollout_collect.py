@@ -20,6 +20,7 @@ import argparse
 import json
 import statistics
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from lensenv.agent_prompt import (
 from lensenv.env import LensEnv
 from lensenv.halo_data import (
     baseline_demo_to_sft_row,
+    read_jsonl,
     rollout_to_sft_row,
     rollouts_to_offline_grpo_rows,
     rollouts_to_preference_rows,
@@ -324,19 +326,60 @@ def evaluate_policy_remote(
             "turn_logs": ep["turn_logs"],
         })
     write_jsonl(records, out / "eval_episodes.jsonl")
-    scores = [r["reward"] for r in records]
+    return _write_eval_report(out, client.name, level, split, visual, records)
+
+
+def _write_eval_report(out: Path, model: str, level: int, split: str, visual: bool,
+                       records: list[dict[str, Any]]) -> dict[str, Any]:
+    scores = [float(r["reward"]) for r in records]
     stderr = (statistics.stdev(scores) / (len(scores) ** 0.5)) if len(scores) > 1 else 0.0
     report = {
-        "model": client.name,
+        "model": model,
         "level": level,
         "split": split,
         "visual": visual,
         "n_episodes": len(records),
         "mean_reward": round(statistics.mean(scores), 4) if scores else 0.0,
         "stderr": round(stderr, 4),
+        "rewards": {r["seed"]: r["reward"] for r in records},
     }
     (out / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
+
+
+def evaluate_seeds(
+    runners: list[Runner],
+    client: ChatClient,
+    *,
+    level: int,
+    seeds: list[int],
+    split: str = "eval",
+    visual: bool = False,
+    max_images: int = MAX_IMAGES_IN_CONTEXT,
+    parallel: int = 16,
+    out_dir: str | Path,
+) -> dict[str, Any]:
+    """Score `client` on `seeds`, `parallel` episodes at a time spread over `runners`; one record per seed.
+
+    Each seed writes `seed<N>/eval_episodes.jsonl`, and a seed whose file exists is read back, so a rerun resumes.
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    def one(i_seed: tuple[int, int]) -> dict[str, Any]:
+        i, seed = i_seed
+        seed_dir = out / f"seed{seed}"
+        done = seed_dir / "eval_episodes.jsonl"
+        if not done.exists():
+            evaluate_policy_remote(runners[i % len(runners)], client, level=level, n_episodes=1, start_seed=seed,
+                                   split=split, visual=visual, max_images=max_images, out_dir=seed_dir)
+        record = read_jsonl(done)[-1]
+        print(f"[eval] seed {seed}: reward {record['reward']:.4f}", flush=True)
+        return record
+
+    with ThreadPoolExecutor(parallel) as pool:
+        records = list(pool.map(one, enumerate(seeds)))
+    return _write_eval_report(out, client.name, level, split, visual, records)
 
 
 def _make_runner(runner_url: str | None, use_modal: bool, timeout: float) -> Runner:
@@ -361,7 +404,8 @@ def _make_client(args: argparse.Namespace) -> ChatClient:
 
 
 def _add_runner_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--runner-url", default=None, help="lensenv HTTP server URL (e.g. http://127.0.0.1:8765)")
+    p.add_argument("--runner-url", default=None,
+                   help="lensenv HTTP server URL (e.g. http://127.0.0.1:8765); eval takes a comma-separated list")
     p.add_argument("--modal", action="store_true", help="Use StatefulModalRunner (Modal T4 worker)")
     p.add_argument("--timeout", type=float, default=600.0)
     p.add_argument("--visual", action="store_true", help="Include data/PSF/model/residual PNG observations")
@@ -407,11 +451,27 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--level", type=int, required=True)
     p_eval.add_argument("--n-episodes", type=int, default=24)
     p_eval.add_argument("--start-seed", type=int, default=None, help="Default: first seed of the eval split")
+    p_eval.add_argument("--parallel", type=int, default=1, help="Episodes played at a time")
     p_eval.add_argument("--out-dir", required=True)
 
     args = parser.parse_args(argv)
-    runner = _make_runner(args.runner_url, args.modal, args.timeout)
+    if args.cmd == "eval":
+        urls = args.runner_url.split(",") if args.runner_url else [None]
+        runners = [_make_runner(url, args.modal, args.timeout) for url in urls]
+        start = get_config().splits["eval"][0] if args.start_seed is None else args.start_seed
+        res = evaluate_seeds(
+            runners,
+            _make_client(args),
+            level=args.level,
+            seeds=list(range(start, start + args.n_episodes)),
+            visual=args.visual,
+            parallel=args.parallel,
+            out_dir=args.out_dir,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
 
+    runner = _make_runner(args.runner_url, args.modal, args.timeout)
     if args.cmd == "baseline-sft":
         res = collect_baseline_sft(
             runner,
@@ -424,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
             out_path=args.out,
             image_dir=args.image_dir,
         )
-    elif args.cmd == "rollouts":
+    else:
         client = _make_client(args)
         seeds = list(range(args.start_seed, args.start_seed + args.n_seeds))
         res = collect_policy_rollouts(
@@ -438,18 +498,6 @@ def main(argv: list[str] | None = None) -> int:
             min_sft_score=args.min_sft_score,
             out_dir=args.out_dir,
         )
-    else:
-        client = _make_client(args)
-        res = evaluate_policy_remote(
-            runner,
-            client,
-            level=args.level,
-            n_episodes=args.n_episodes,
-            start_seed=args.start_seed,
-            visual=args.visual,
-            out_dir=args.out_dir,
-        )
-
     print(json.dumps(res, indent=2))
     return 0
 

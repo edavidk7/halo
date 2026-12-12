@@ -476,31 +476,16 @@ def eval_shard(
     parallel: int = 16, env_servers: int = 8,
 ) -> list[dict[str, Any]]:
     """Greedy held-out eval of `model` on `split='eval'` seeds, `parallel` episodes at a time; one record each."""
-    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
-
-    from lensenv.halo_data import read_jsonl  # noqa: PLC0415
     from lensenv.llm_clients import build_client  # noqa: PLC0415
-    from lensenv.rollout_collect import evaluate_policy_remote  # noqa: PLC0415
+    from lensenv.rollout_collect import evaluate_seeds  # noqa: PLC0415
 
     volume.reload()
     with _vllm_policy(model) as url, _colocated_lens_servers(env_servers) as runners:
         client = build_client("openai", "policy", temperature=0.0, max_tokens=max_tokens, base_url=url)
-
-        def one(i_seed: tuple[int, int]) -> list[dict[str, Any]]:
-            i, seed = i_seed
-            seed_dir = Path(out_dir) / f"seed{seed}"
-            done = seed_dir / "eval_episodes.jsonl"
-            if not done.exists():
-                evaluate_policy_remote(runners[i % len(runners)], client, level=level, n_episodes=1,
-                                       start_seed=seed, split="eval", visual=visual, out_dir=seed_dir)
-            recs = read_jsonl(done)
-            print(f"[eval_shard {shard}] seed {seed}: reward {recs[-1]['reward']:.4f}", flush=True)
-            return recs
-
-        with ThreadPoolExecutor(parallel) as pool:
-            records = [r for recs in pool.map(one, enumerate(seeds)) for r in recs]
+        report = evaluate_seeds(runners, client, level=level, seeds=seeds, visual=visual, parallel=parallel,
+                                out_dir=out_dir)
     volume.commit()
-    return records
+    return [{"seed": seed, "reward": reward} for seed, reward in report["rewards"].items()]
 
 
 @app.function(**_VLLM_FN, timeout=10 * 3600)
@@ -665,7 +650,9 @@ def orchestrate_train(
     def evaluate(model: str, name: str) -> dict[str, Any]:
         report_path = work / name / "eval_report.json"
         if report_path.exists():
-            return json.loads(report_path.read_text())
+            report = json.loads(report_path.read_text())
+            if report["n_episodes"] == n_eval:  # a single shard's report covers only its own seeds
+                return report
         return _eval_all(model, level, n_eval, visual, max_tokens, work / name, n_shards)
 
     if base_eval:
