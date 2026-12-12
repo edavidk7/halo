@@ -18,7 +18,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from lensenv.agent_prompt import content_parts, system_prompt, trim_images
+from lensenv.agent_prompt import content_parts, format_action, system_prompt, trim_images
 
 
 def _save_data_uri_png(data_uri: str, image_dir: Path, prefix: str) -> str:
@@ -99,7 +99,7 @@ def has_image_parts(messages: list[dict[str, Any]]) -> bool:
 
 def format_action_reply(action: dict[str, Any], rationale: str | None = None) -> str:
     """Format a structured tool action as an assistant reply matching `agent_prompt.parse_action`."""
-    block = f"```json\n{json.dumps(action)}\n```"
+    block = format_action(action)
     return f"{rationale.strip()}\n\n{block}" if rationale else block
 
 

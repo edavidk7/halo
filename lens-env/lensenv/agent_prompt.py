@@ -88,6 +88,20 @@ def text_only(payload: dict[str, Any]) -> str:
     return json.dumps(_strip(payload))
 
 
+def format_action(action: dict[str, Any]) -> str:
+    """An action as the fenced JSON block `parse_action` reads."""
+    return f"```json\n{json.dumps(action)}\n```"
+
+
+def history_reply(action: dict[str, Any] | None) -> str:
+    """What a past assistant turn keeps in the conversation: its action alone, or a note that it had none.
+
+    Earlier reasoning is dropped so a reply cut at the token limit cannot seed the next one with its loop, and so live
+    episodes and replayed forks show the policy the same history.
+    """
+    return format_action(action) if action is not None else "(no valid action in this reply)"
+
+
 def parse_action(text: str) -> dict[str, Any]:
     """The last fenced JSON object in the reply, else the last balanced {...}. Raises ValueError with a hint."""
     blocks = JSON_BLOCK.findall(text)

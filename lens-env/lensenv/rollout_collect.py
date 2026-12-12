@@ -23,7 +23,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from lensenv.agent_prompt import content_parts, parse_action, system_prompt, trim_images
+from lensenv.agent_prompt import (
+    content_parts,
+    format_action,
+    history_reply,
+    parse_action,
+    system_prompt,
+    trim_images,
+)
 from lensenv.env import LensEnv
 from lensenv.halo_data import (
     baseline_demo_to_sft_row,
@@ -71,8 +78,7 @@ def run_remote_episode(
         for replay_action in prefix_actions or []:
             if env.done:
                 break
-            reply_text = f"```json\n{json.dumps(replay_action)}\n```"
-            messages.append({"role": "assistant", "content": reply_text})
+            messages.append({"role": "assistant", "content": format_action(replay_action)})
             result, reward, done, info = env.step(replay_action)
             actions_taken.append(replay_action)
             if done:
@@ -89,7 +95,6 @@ def run_remote_episode(
             latency = round(time.perf_counter() - t0, 2)
             if first_sampled_reply is None:
                 first_sampled_reply = reply
-            messages.append({"role": "assistant", "content": reply})
             try:
                 action = parse_action(reply)
             except ValueError as err:
@@ -98,6 +103,7 @@ def run_remote_episode(
             else:
                 actions_taken.append(action)
                 result, reward, done, info = env.step(action)
+            messages.append({"role": "assistant", "content": history_reply(action)})
 
             errors_in_a_row = errors_in_a_row + 1 if not result.get("ok") else 0
             turn_logs.append({
@@ -106,6 +112,7 @@ def run_remote_episode(
                 "ok": bool(result.get("ok")),
                 "latency_s": latency,
                 "budget_remaining": result.get("budget_remaining"),
+                "reply": reply,
             })
             if done:
                 break

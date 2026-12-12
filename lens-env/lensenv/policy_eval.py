@@ -12,7 +12,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from lensenv.agent_prompt import content_parts, parse_action, system_prompt, text_only, trim_images
+from lensenv.agent_prompt import (
+    content_parts,
+    history_reply,
+    parse_action,
+    system_prompt,
+    text_only,
+    trim_images,
+)
 from lensenv.baselines import episode_record, run_baselines, summarize
 from lensenv.episodes import is_detectable
 from lensenv.levels import get_config
@@ -54,7 +61,6 @@ def run_llm_episode(session: EpisodeSession, client: ChatClient, image_dir: Path
         t0 = time.perf_counter()
         reply = client.complete(trim_images(messages, max_images))
         latency = time.perf_counter() - t0
-        messages.append({"role": "assistant", "content": reply})
         entry: dict[str, Any] = {"turn": session.turns + 1, "reply": reply, "latency_s": round(latency, 2)}
         try:
             action = parse_action(reply)
@@ -63,6 +69,7 @@ def run_llm_episode(session: EpisodeSession, client: ChatClient, image_dir: Path
             result = session.count_invalid_reply(str(err))
         else:
             result = session.call(action)
+        messages.append({"role": "assistant", "content": history_reply(action)})
         errors_in_a_row = errors_in_a_row + 1 if not result.get("ok") else 0
         entry.update(action=action, result=text_only(result), budget_remaining=session.budget.remaining)
         if image_dir is not None:

@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from lensenv.agent_prompt import content_parts, parse_action, system_prompt, trim_images
+from lensenv.agent_prompt import content_parts, format_action, history_reply, parse_action, system_prompt, trim_images
 from lensenv.cli import main as cli_main
 from lensenv.geometry import psf_summary
 from lensenv.real_systems import REAL_SYSTEMS_DIR, load_all, load_system
@@ -75,3 +75,11 @@ def test_psf_summary_is_compact_and_recovers_shape_and_asymmetry():
     assert summary["fwhm_arcsec"] > 0.2
     assert summary["axis_ratio"] < 0.7
     assert len(json.dumps(summary)) < 300
+
+
+def test_history_keeps_only_the_action():
+    action = {"tool": "fit", "spec": {"mass": [{"type": "SIS"}]}, "method": "MAP"}
+    assert parse_action(history_reply(action)) == action
+    assert history_reply(action) == format_action(action)
+    with pytest.raises(ValueError):
+        parse_action(history_reply(None))
