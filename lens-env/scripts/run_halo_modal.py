@@ -19,6 +19,7 @@ with the same `--run-name` reuses every finished stage in the volume.
 """
 
 
+import gc
 import json
 import subprocess
 from pathlib import Path
@@ -137,6 +138,8 @@ def run_halo_pipeline(
     run_name: str = "modal-smoke",
 ) -> dict[str, Any]:
     """Run Path 1 (SFT-VLM -> merge -> live rollouts -> Offline GRPO-VLM -> eval) on 1x H200."""
+    import torch  # noqa: PLC0415 - resolved inside Modal container
+
     from lensenv.halo_data import read_jsonl, write_jsonl  # noqa: PLC0415
     from lensenv.llm_clients import build_client  # noqa: PLC0415
     from lensenv.rollout_collect import (  # noqa: PLC0415
@@ -230,8 +233,10 @@ def run_halo_pipeline(
             fork_turns=fork_turns,
             out_dir=round_dir / "data",
         )
-        # Release GPU weights before launching Offline GRPO subprocess.
+        # Release GPU weights before launching Offline GRPO subprocess: the caching allocator keeps them otherwise.
         del client
+        gc.collect()
+        torch.cuda.empty_cache()
 
         grpo_ds = round_dir / "data" / "offline_grpo.jsonl"
         live_groups = read_jsonl(grpo_ds) if grpo_ds.exists() else []
