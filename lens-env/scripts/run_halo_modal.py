@@ -685,21 +685,24 @@ def orchestrate_train(
         rd = work / f"round{r}"
         merged = rd / "ckpt_grpo_merged"
         if not (merged / "config.json").exists():
-            start = 100_000 + (r - 1) * n_rollout_seeds
-            chunks = _shards(list(range(start, start + n_rollout_seeds)), n_shards)
-            args = [(current, level, c, group_size, fork_turns, visual, max_tokens, 0.8,
-                     str(rd / "data" / f"shard{k}"), f"r{r}-{run_name}-{k}") for k, c in enumerate(chunks)]
-            rolls = list(rollout_shard.starmap(args))
-            volume.reload()
             grpo_ds = rd / "offline_grpo.jsonl"
-            n_groups = _concat_jsonl([rd / "data" / f"shard{k}" / "offline_grpo.jsonl"
-                                      for k in range(len(chunks))], grpo_ds)
-            n_roll = sum(x["n_rollouts"] for x in rolls)
-            summary[f"round{r}_rollouts"] = {
-                "n_rollouts": n_roll, "n_offline_grpo_groups": n_groups,
-                "mean_reward": round(sum(x["mean_reward"] * x["n_rollouts"] for x in rolls) / max(1, n_roll), 4),
-            }
-            save()
+            if grpo_ds.exists() and f"round{r}_rollouts" in summary:
+                n_groups = summary[f"round{r}_rollouts"]["n_offline_grpo_groups"]
+            else:
+                start = 100_000 + (r - 1) * n_rollout_seeds
+                chunks = _shards(list(range(start, start + n_rollout_seeds)), n_shards)
+                args = [(current, level, c, group_size, fork_turns, visual, max_tokens, 0.8,
+                         str(rd / "data" / f"shard{k}"), f"r{r}-{run_name}-{k}") for k, c in enumerate(chunks)]
+                rolls = list(rollout_shard.starmap(args))
+                volume.reload()
+                n_groups = _concat_jsonl([rd / "data" / f"shard{k}" / "offline_grpo.jsonl"
+                                          for k in range(len(chunks))], grpo_ds)
+                n_roll = sum(x["n_rollouts"] for x in rolls)
+                summary[f"round{r}_rollouts"] = {
+                    "n_rollouts": n_roll, "n_offline_grpo_groups": n_groups,
+                    "mean_reward": round(sum(x["mean_reward"] * x["n_rollouts"] for x in rolls) / max(1, n_roll), 4),
+                }
+                save()
             if n_groups < 2:
                 raise RuntimeError(f"round {r}: {n_groups} non-degenerate rollout groups; the train/test split "
                                    "needs at least 2, so collect more seeds or a larger group")

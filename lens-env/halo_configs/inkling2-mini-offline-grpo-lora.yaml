@@ -35,11 +35,11 @@ use_chunked_grpo_logprobs: true  # avoids [B, T, 201k] logits plane; Inkling2Hea
 
 # --- Sequence Lengths & Batching ---
 # Image-group runs require per_device_*_batch_size=1 and generate_eval_examples=false.
-max_prompt_length: 4096
-max_completion_length: 2048
+max_prompt_length: 8192   # a turn-1 fork prompt is ~5.5k tokens once its images expand
+max_completion_length: 4096   # matches the rollouts' --max-tokens
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
-gradient_accumulation_steps: 8
+gradient_accumulation_steps: 4
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: true
@@ -48,8 +48,8 @@ gradient_checkpointing_kwargs:
 learning_rate: 2.0e-05
 weight_decay: 0.01
 lr_scheduler_type: cosine
-warmup_steps: 8
-num_train_epochs: 1.0
+warmup_steps: 2
+num_train_epochs: 2.0
 
 # --- Checkpointing & Logging ---
 output_dir: /tmp/lensenv/ckpt-grpo-r1
