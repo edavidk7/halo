@@ -115,6 +115,22 @@ _TOOLS_CANONICAL = [
 ]
 
 
+_FORCED_SUBMIT_MESSAGE = (
+    "No more measurements are available. Call `submit_hypothesis` now with your best complete JSON diagnosis "
+    "of `center` and all six ports."
+)
+_FORCED_SUBMIT_PREFIX = "My final diagnosis:\n```json\n{\"center\": {\"kind\": \""
+_FORCED_SUBMIT_MAX_TOKENS = 1024
+
+
+def _history_message(message: dict[str, Any]) -> dict[str, Any]:
+    """An assistant turn as later turns see it: its text and tool calls, without its reasoning.
+
+    A reply cut at the token limit is all reasoning; fed back, it seeds the next reply with the same runaway thought.
+    """
+    return {k: v for k, v in message.items() if k in ("role", "content", "tool_calls")}
+
+
 def _load_dotenv(path: pathlib.Path) -> None:
     if not path.is_file():
         return
@@ -262,16 +278,30 @@ def _call_openai(
     temperature: float,
     max_tokens: int,
     timeout: float = 45.0,
+    thinking_budget: int | None = None,
+    tool_choice: dict[str, Any] | None = None,
+    reasoning_effort: str | None = None,
+    continue_final_message: bool = False,
 ) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
     url = base_url.rstrip("/") + "/chat/completions"
     tools = [{"type": "function", "function": t} for t in _TOOLS_CANONICAL]
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "tools": tools,
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    if continue_final_message:
+        # vLLM: extend the trailing assistant message instead of opening a new turn (no thinking block).
+        payload.update(continue_final_message=True, add_generation_prompt=False)
+    if thinking_budget is not None:
+        payload["thinking_token_budget"] = thinking_budget  # vLLM: enforced by the server's reasoning parser
+    if tool_choice is not None:
+        payload["tool_choice"] = tool_choice
+    if reasoning_effort is not None:
+        # Chat-template variable (Inkling 2 defaults to 0.9, which runs past any practical reply budget).
+        payload["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort}
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     resp = _http_post_json(url, headers, payload, timeout=timeout)
     msg = (resp.get("choices") or [{}])[0].get("message") or {}
@@ -280,7 +310,10 @@ def _call_openai(
     for tc in msg.get("tool_calls") or []:
         fn = tc.get("function") or {}
         raw_args = fn.get("arguments", "{}")
-        args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+        try:
+            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+        except json.JSONDecodeError:
+            args = {"_unparsed_arguments": raw_args}  # the tool answers with an argument error the model can fix
         calls.append({"id": tc.get("id", "call_0"), "name": fn.get("name", ""), "arguments": args})
     return text.strip(), calls, {"raw_message": msg, "usage": resp.get("usage", {})}
 
@@ -391,9 +424,10 @@ def run_episode(
                 anthropic_messages.append({"role": "assistant", "content": meta["raw_blocks"]})
             elif provider == "openai":
                 text, calls, meta = _call_openai(
-                    model, api_key, base_url, openai_messages, temperature, max_tokens, timeout=turn_timeout
+                    model, api_key, base_url, openai_messages, temperature, max_tokens, timeout=turn_timeout,
+                    thinking_budget=thinking_budget, reasoning_effort=thinking_level,
                 )
-                openai_messages.append(meta["raw_message"])
+                openai_messages.append(_history_message(meta["raw_message"]))
             else:
                 raise ValueError(f"Unsupported provider: {provider!r}")
         except Exception as e:
@@ -468,6 +502,28 @@ def run_episode(
         elif provider == "anthropic":
             anthropic_messages.append({"role": "user", "content": anthropic_results})
 
+    forced = False
+    if submission is None and error_msg is None and provider == "openai":
+        # Every episode ends graded on the model's own conclusion: when it stops without submitting (turns, nudges
+        # or shots used up), one last turn asks for the diagnosis with the reply prefilled into its JSON answer.
+        forced = True
+        openai_messages.append({"role": "user", "content": _FORCED_SUBMIT_MESSAGE})
+        openai_messages.append({"role": "assistant", "content": _FORCED_SUBMIT_PREFIX})
+        try:
+            text, _, meta = _call_openai(
+                model, api_key, base_url, openai_messages, temperature, _FORCED_SUBMIT_MAX_TOKENS,
+                timeout=per_turn_timeout_s, continue_final_message=True,
+            )
+        except Exception as e:
+            error_msg = f"forced submit failed: {e}"
+        else:
+            raw = meta["raw_message"]
+            # A reasoning parser may file a continued reply as reasoning when it carries no thinking block.
+            text = _FORCED_SUBMIT_PREFIX + (text or raw.get("reasoning_content") or raw.get("reasoning") or "")
+            submission = _extract_json_dict(text)
+            trace.append({"turn": len(trace) + 1, "text": text, "tool_calls": [], "usage": meta.get("usage", {}),
+                          "forced_submit": True})
+
     grade = grade_hypothesis(spec, submission)
     elapsed_s = round(time.monotonic() - t0, 2)
     return {
@@ -478,6 +534,7 @@ def run_episode(
         "shots_used": shots_used,
         "max_experiments": max_exp,
         "submitted": submission is not None,
+        "forced_submit": forced,
         "timed_out": timed_out,
         "error": error_msg,
         "elapsed_s": elapsed_s,
@@ -531,7 +588,9 @@ def main() -> None:
     parser.add_argument("--max_tokens", type=int, default=4096)
     parser.add_argument("--max_turns", type=int, default=24)
     parser.add_argument("--thinking_budget", type=int, default=None, help="Thinking token budget (Gemini 2.5 / Claude)")
-    parser.add_argument("--thinking_level", default=None, help="Thinking level for Gemini 3.x (low, medium, high)")
+    parser.add_argument("--thinking_level", default=None,
+                        help="Thinking level: Gemini 3.x (low, medium, high); openai provider sends it as the chat "
+                             "template's reasoning_effort (Inkling 2: none, minimal, low, medium, high, xhigh, max)")
     parser.add_argument("--episode_timeout_s", type=float, default=120.0, help="Hard wall-clock cap per box in seconds (default: 120)")
     parser.add_argument("--per_turn_timeout_s", type=float, default=45.0, help="Hard per-API-call timeout in seconds (default: 45)")
     args = parser.parse_args()
