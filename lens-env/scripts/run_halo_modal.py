@@ -231,10 +231,11 @@ def run_halo_pipeline(
         del client
 
         grpo_ds = round_dir / "data" / "offline_grpo.jsonl"
-        if mode == "smoke" and not read_jsonl(grpo_ds):
-            # Fallback synthetic 2-completion visual groups from our real demos so smoke always exercises offline.py.
+        live_groups = read_jsonl(grpo_ds) if grpo_ds.exists() else []
+        if mode == "smoke" and len(live_groups) < 4:
+            # Top up with synthetic 2-completion visual groups from our real demos: the train/test split needs rows.
             demo_rows = read_jsonl(sft_jsonl)
-            fallback = []
+            fallback = list(live_groups)
             alt_action = json.dumps({
                 "tool": "fit",
                 "spec": {"mass": [{"type": "SIS"}], "source": [{"type": "SERSIC"}]},
@@ -515,8 +516,9 @@ def orchestrate_train(
                 "mean_reward": round(sum(x["mean_reward"] * x["n_rollouts"] for x in rolls) / max(1, n_roll), 4),
             }
             save()
-            if n_groups == 0:
-                raise RuntimeError(f"round {r}: no non-degenerate rollout groups; nothing to train on")
+            if n_groups < 2:
+                raise RuntimeError(f"round {r}: {n_groups} non-degenerate rollout groups; the train/test split "
+                                   "needs at least 2, so collect more seeds or a larger group")
             train_and_merge.remote("grpo", {
                 "model_name_or_path": current, "dataset": str(grpo_ds),
                 "output_dir": str(rd / "ckpt_grpo_lora"), "dataset_num_proc": 2,
