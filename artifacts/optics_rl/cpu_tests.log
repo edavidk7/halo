@@ -1,0 +1,41 @@
+=== pytest -m cpu tests/cpu/environments/test_optical_black_box.py -v ===
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.0.3, pluggy-1.6.0 -- /usr/bin/python
+cachedir: .pytest_cache
+hypothesis profile 'default' -> database=DirectoryBasedExampleDatabase(PosixPath('/workspace/.hypothesis/examples'))
+rootdir: /workspace
+configfile: pyproject.toml
+plugins: typeguard-4.5.1, hypothesis-6.130.8, xdist-3.8.0, shard-0.1.2, rerunfailures-16.1, anyio-4.15.1, platformdirs-4.13.5, flakefinder-1.1.0
+collecting ... collected 19 items
+Running 19 items in this shard: tests/cpu/environments/test_optical_black_box.py::test_port_frames_are_right_handed_orthonormal, tests/cpu/environments/test_optical_black_box.py::test_central_mirror_couples_orthogonal_ports_symmetrically, tests/cpu/environments/test_optical_black_box.py::test_polarizing_beamsplitter_splits_sp_and_conserves_power, tests/cpu/environments/test_optical_black_box.py::test_malus_law_and_waveplate_compounding_non_commutativity, tests/cpu/environments/test_optical_black_box.py::test_thin_lens_deflection_and_sign_disambiguation, tests/cpu/environments/test_optical_black_box.py::test_diffraction_grating_multi_wavelength_scaling, tests/cpu/environments/test_optical_black_box.py::test_prism_cauchy_dispersion_bends_blue_more_than_red, tests/cpu/environments/test_optical_black_box.py::test_single_slit_and_downstream_lens_fourier_compounding, tests/cpu/environments/test_optical_black_box.py::test_procedural_generator_produces_solvable_diverse_boxes, tests/cpu/environments/test_optical_black_box.py::test_grader_perfect_symmetry_and_wrong_sign_penalties, tests/cpu/environments/test_optical_black_box.py::test_decentered_lens_and_pinhole_require_transverse_alignment, tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_empty_baseline_determinism_and_non_mutation, tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_central_element_disambiguation, tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_per_port_element_increments, tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_decentering_penalties, tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_compounding_disambiguation, tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_benchmark_nine_box_invariants, tests/cpu/environments/test_optical_black_box.py::test_noise_rng_is_fixed_by_the_box_alone, tests/cpu/environments/test_optical_black_box.py::test_train_and_eval_splits_draw_disjoint_boxes
+
+tests/cpu/environments/test_optical_black_box.py::test_port_frames_are_right_handed_orthonormal PASSED [  5%]
+tests/cpu/environments/test_optical_black_box.py::test_central_mirror_couples_orthogonal_ports_symmetrically PASSED [ 10%]
+tests/cpu/environments/test_optical_black_box.py::test_polarizing_beamsplitter_splits_sp_and_conserves_power PASSED [ 15%]
+tests/cpu/environments/test_optical_black_box.py::test_malus_law_and_waveplate_compounding_non_commutativity PASSED [ 21%]
+tests/cpu/environments/test_optical_black_box.py::test_thin_lens_deflection_and_sign_disambiguation PASSED [ 26%]
+tests/cpu/environments/test_optical_black_box.py::test_diffraction_grating_multi_wavelength_scaling PASSED [ 31%]
+tests/cpu/environments/test_optical_black_box.py::test_prism_cauchy_dispersion_bends_blue_more_than_red PASSED [ 36%]
+tests/cpu/environments/test_optical_black_box.py::test_single_slit_and_downstream_lens_fourier_compounding PASSED [ 42%]
+tests/cpu/environments/test_optical_black_box.py::test_procedural_generator_produces_solvable_diverse_boxes PASSED [ 47%]
+tests/cpu/environments/test_optical_black_box.py::test_grader_perfect_symmetry_and_wrong_sign_penalties PASSED [ 52%]
+tests/cpu/environments/test_optical_black_box.py::test_decentered_lens_and_pinhole_require_transverse_alignment PASSED [ 57%]
+tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_empty_baseline_determinism_and_non_mutation PASSED [ 63%]
+tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_central_element_disambiguation PASSED [ 68%]
+tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_per_port_element_increments PASSED [ 73%]
+tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_decentering_penalties PASSED [ 78%]
+tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_compounding_disambiguation PASSED [ 84%]
+tests/cpu/environments/test_optical_black_box.py::test_estimate_min_experiments_benchmark_nine_box_invariants PASSED [ 89%]
+tests/cpu/environments/test_optical_black_box.py::test_noise_rng_is_fixed_by_the_box_alone PASSED [ 94%]
+tests/cpu/environments/test_optical_black_box.py::test_train_and_eval_splits_draw_disjoint_boxes PASSED [100%]
+
+============================== 19 passed in 1.49s ==============================
+
+
+pytest_exit_code=0
+
+=== ruff check scripts/environments/optics_rl/ ===
+All checks passed!
+
+
+ruff_exit_code=0

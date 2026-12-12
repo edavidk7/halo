@@ -1,0 +1,63 @@
+# Inkling-2-Mini LoRA Offline GRPO on 3D Optical Black-Box grouped rollouts (Halo 1.3.1, 1x H200 EP1).
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+bf16: true
+
+# --- LoRA (text tower attention only; PEFT computes the KL reference live by disabling adapters) ---
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+# --- Dataset ---
+dataset: /mnt/halo/runs/optics_rl/round1/data/offline_grpo.jsonl
+test_size: 0.10
+dataset_num_proc: 4
+tools_field: "tools"
+
+# --- Offline GRPO ---
+loss_type: dapo
+advantage_method: quantile_norm
+policy_gradient_formulation: prob_weighted
+kl_beta: 0.05
+initial_min_log_prob: -0.5
+min_log_prob: -3.0
+drop_degenerate_groups: true
+use_chunked_grpo_logprobs: true
+
+# --- Sequence Lengths & Batching ---
+max_prompt_length: 10240
+max_completion_length: 6144
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+# --- Optimizer & Schedule ---
+learning_rate: 2.0e-05
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 2
+num_train_epochs: 2.0
+
+# --- Checkpointing & Logging ---
+output_dir: /mnt/halo/runs/optics_rl/round1/ckpt_grpo_lora
+save_strategy: "epoch"
+eval_strategy: "epoch"
+save_total_limit: 2
+save_only_model: true
+generate_eval_examples: false
+logging_steps: 1
+logging_first_step: true
+report_to: "none"
+
+# --- Data ---
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
