@@ -1,6 +1,6 @@
 # Engineering Worklog — `ft-inkling` (`thinkingmachines/Inkling-2-Mini` on `lens-env`)
 
-Last updated: 2026-12-11
+Last updated: 2026-12-12
 Branch: `work` (descends from `halo/competition` tip `f46dfdbb0bd1217101ed308fd449485d0602d01e`, Halo 1.3.1)
 Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 
@@ -61,24 +61,53 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - **Modal (`edavidk7`)**:
   - `MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run lens-env/scripts/run_halo_modal.py --mode smoke` (and `--mode train --level 2 --rounds 2 --run-name level2-run1`) runs on stock `public.ecr.aws/whitecircle/halo:hopper-1.3.1` (CUDA 13 works natively on Modal).
   - Must be invoked from a host/terminal with direct gRPC access to `api.modal.com` (blocked inside proxied agent shells).
-- **Teammate branch note**: `origin/dan_experiments` currently points to `origin/main` (`6de58dbc`, 0 commits of its own). Before pushing work there, branch from `origin/work` instead of `main`.
+- **Teammate branch note (`origin/dan_experiments`, commit `a99b12ec`)**:
+  - Contains Dan's 3D Optical Black-Box environment (`halo/environments/tasks/optics/`, registered as `optical_black_box` in `halo/environments/registry.py`, plus dataset/benchmark/visualizer/Modal vLLM scripts and 17 physics/grader tests).
+  - Currently branched off `origin/main` (`6de58dbc`), NOT `competition`/`work`, so it must be cherry-picked onto a branch descending from `origin/work` before it counts as competition work.
 
-## 4. What Is Left To Do (Priority Order)
+## 4. What Is Left To Do — Both Environments (Priority Order)
 
-1. **Smoke-test `merge_peft_adapters.py` + Modal smoke run**:
-   - Run `MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run lens-env/scripts/run_halo_modal.py --mode smoke` (validates stock Halo 1.3.1 image + `merge_peft_adapters.py` bf16 merge on `Inkling-2-Mini` + Modal T4 worker end-to-end).
-2. **Validate `lens-env` post-fix physics readiness (quick)**:
-   - Re-run Level-2/3 category tests (especially E & H) and baselines after the bounded-WLS fix; confirm real Hubble eval runs cleanly with the compact PSF summary.
-3. **Run base `Inkling-2-Mini` held-out evaluation** (`split="eval"`, `--temperature 0.0`, `--max-tokens 1536`, Level 2 — and Level 1 / real Hubble if included in eval) across 3 seeds / fixed eval set to establish `result.baseline`.
-4. **Full Halo post-training run on Level 2 (or Level 2+3)**:
-   - Generate ~100–300 train-split SFT demonstrations (`staged`/`oracle` baselines + optional filtered teacher rollouts; log any teacher in `finetune.generated_with`).
-   - Train cold-start Halo SFT-VLM (`scripts/training/sft.py`) → merge bf16 → eval on held-out `split="eval"`.
-   - Run 2–3 rounds of Iterative Offline GRPO-VLM (`lensenv.rollout_collect rollouts --fork-turns 1` + `scripts/training/grpo/offline.py`; optionally shard seeds across 2–4 GPUs since HF `generate` is ~25s/turn) → merge → eval each round.
-   - Run a general capability check to verify no regression.
-5. **Reproducible eval & competition submission (before Dec 13, 11:59 PM PT)**:
-   - Ensure `finetune.eval_command` & `run.command` run cleanly from a fresh checkout on both base and trained checkpoints (3 seeds).
-   - Upload final checkpoint/adapter, full training dataset, and eval dataset to **public** HuggingFace repos (with White Circle Halo Competition cards; verify zero train/eval overlap).
-   - Fill `competition/submission.yaml` (sections 1, 2, 3, 5, 7, plus section 6 & `partner_tracks: [modal]` if Modal was used) and `competition/SUBMISSION.md` (naming branch `work`).
-   - Publish public writeup on HuggingFace Space or Lovable (with `Team lead: @edavidk7` and `Platforms used` section) and X post (`finetune.post`).
+### A. Lensing Environment (`lens-env` — on `work`, Path 1 Iterative Offline RL for `Inkling-2-Mini`)
+1. **Verify `merge_peft_adapters.py` + Modal end-to-end smoke**:
+   - Run from a terminal with direct Modal gRPC access:
+     `MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run lens-env/scripts/run_halo_modal.py --mode smoke`
+   - Confirms stock Halo 1.3.1 image (`halo:hopper-1.3.1`), T4 `LensSessionWorker`, `merge_peft_adapters.py` bf16 merge on `Inkling-2-Mini`, live multimodal rollout, Offline GRPO-VLM, and held-out eval all pass together.
+2. **Re-validate `lens-env` physics readiness after blocker fixes (`38c5182e`)**:
+   - Re-run Level-2 and Level-3 category tests (especially E & H) and baselines (`oracle`, `staged`, `oneshot`) with the bounded-WLS solve.
+   - Verify real Hubble eval runs cleanly end-to-end with the shortened `psf_summary`.
+3. **Establish base `Inkling-2-Mini` score (`result.baseline`)**:
+   - Run `lensenv.rollout_collect eval` on held-out `split="eval"` seeds (`--temperature 0.0 --max-tokens 1536 --level 2 --n-episodes 24`, plus 3 seeds / real Hubble if evaluated).
+4. **Run full Halo training loop (Level 2, or Level 2 + 3)**:
+   - Generate ~100–300 train-split SFT demos (`staged`/`oracle` baselines + optional filtered teacher rollouts; record any teacher in `finetune.generated_with`).
+   - Run cold-start Halo SFT-VLM (`scripts/training/sft.py` with `lens-env/halo_configs/inkling2-mini-sft-lora.yaml`) → merge bf16 → eval on held-out `split="eval"`.
+   - Run 2–3 rounds of Iterative Offline GRPO-VLM (`lensenv.rollout_collect rollouts --fork-turns 1` + `scripts/training/grpo/offline.py` with `lens-env/halo_configs/inkling2-mini-offline-grpo-lora.yaml`) → merge → eval each round.
+   - *(Throughput tip: HF `generate` is ~25s/turn on 1× H200; shard `--start-seed` across 2–4 GPUs for rollout collection, then concatenate JSONLs before training.)*
+
+### B. Dan's 3D Optical Black-Box Environment (`optical_black_box` — on `origin/dan_experiments`, `a99b12ec`)
+1. **Fix branch ancestry (competition blocker)**:
+   - Cherry-pick `a99b12ec` onto a branch descending from `origin/work` (never leave competition work rooted at `main`).
+2. **Fix 4 code/eval bugs in `halo/environments/tasks/optics/` & `scripts/environments/`**:
+   - **Deterministic RNG**: replace process-salted Python `hash(...)` in `halo/environments/tasks/optics/environment.py` (line 229) with `hashlib.sha256` so Ray actors and repeated evals share identical noise.
+   - **Unify prompt & tool loop**: remove the duplicated `_SYSTEM_PROMPT`/tool loop in `scripts/environments/benchmark_optics.py` (which already drifted on `center_u_mm`/`center_v_mm` decentering) and route eval through `OpticalBlackBoxEnvironment` / `scripts/environments/inference/eval_env.py --env_type optical_black_box`.
+   - **Dataset schema & train/eval split hygiene**: update `scripts/environments/generate_optics_dataset.py` to emit disjoint `train` vs `eval` seed splits, include an `answer` column (required by `requires_answer = True`), forward `box_spec`/`max_experiments`/`difficulty` via `context_fields`, and stamp `trajectory.info["slices"] = {"difficulty": ...}` for per-tier Halo metrics.
+   - **Add environment lifecycle tests**: expand `tests/cpu/environments/test_optical_black_box.py` to test `build_environment("optical_black_box", ...)`, `reset` → `fire_laser` → per-row budget exhaustion → `submit_hypothesis` early termination → text-JSON fallback → `_grade_episode` → `rollout_metrics`.
+3. **Pass Halo convention & doc gates**:
+   - Run `ruff` and `pytest -m cpu tests/cpu/conventions tests/cpu/environments` in Halo 1.3.1 (fix any import-layering, inline-import, docstring, or registry-roster test failures).
+   - Document `optical_black_box` in `agent-docs/training-methods/async-grpo/environments/README.md` (and `skills/docs/docs-ownership.md`).
+4. **Wire Halo training & verify Inkling-2 serving**:
+   - **If training `Inkling-2-Small` (or Qwen3/Gemma/etc.) via live Async Environmental GRPO**: add an `examples/grpo/environmental/` YAML (`environment_type: optical_black_box`, `max_turns: 24`, `rewards: [{source: environment}]`, `context_fields: [box_spec, max_experiments, difficulty]`). Pure NumPy runs natively inside Halo's Ray CPU actors with no sidecar server.
+   - **If training `Inkling-2-Mini`**: Halo refuses live Environmental GRPO on Mini (`INKLING2_LOOP`), so add an Iterative Offline RL (SFT + Offline GRPO) collector/exporter over `OpticalBlackBoxEnvironment` + `Inkling-2-Mini` LoRA configs (same Path 1 pattern as `lens-env`).
+   - **Verify `scripts/environments/modal_serve_inkling2_mini.py` & `run_inkling2_mini_optics_eval.sh` live**: `docker/vllm/patches/patch_vllm_inkling2.py` only strips `quantization_config` for `model_type == "inkling2"` (Small), not `"inkling2_loop"` (Mini) — test whether vLLM serves Mini or fall back to HF `TransformersClient` / merged bf16 weights.
+5. **Run base eval → Halo training → post-training eval**:
+   - Measure base model on held-out `eval` split (3 seeds), train with Halo, re-evaluate on the exact same held-out split, and check for general regressions.
+
+### C. Final Submission Checklist (Shared — Before Dec 13, 11:59 PM PT)
+1. **Pick the final submission scope** (single combined multi-environment post-trained model or primary environment on `ft-inkling`) and verify zero train/eval overlap plus a general capability regression check.
+2. **Verify single-command reproduction**: test `finetune.eval_command` and `run.command` from a clean checkout on both the base model and trained model (3 seeds).
+3. **Publish on HuggingFace (public before cutoff, White Circle Halo Competition cards)**:
+   - Final checkpoint/adapter (`finetune.checkpoint`), full training dataset (`finetune.dataset`), eval dataset (`finetune.eval_data`).
+4. **Complete manifest & writeup**:
+   - Fill `competition/submission.yaml` (sections 1, 2, 3, 5, 7, plus section 6 & `partner_tracks: [modal]` if Modal ran) and matching one-page `competition/SUBMISSION.md` naming branch `work`.
+   - Publish public writeup on HuggingFace Space or Lovable (`Team lead: @edavidk7`, `Platforms used` section) and X post (`finetune.post`).
    - Scan/redact agent trajectories with `trufflehog` if attaching them (`trajectories`).
-   - Set `final_review: true`, verify `ruff` / `pytest` / YAML schema / file size limits (<10 MB per file, <100 MB total) / zero secrets, push `work` to `origin`, then push `work` to `public` before the cutoff.
+5. **Final push**: set `final_review: true`, run `ruff` / `pytest` / YAML schema check / file-size check (<10 MB per file, <100 MB total) / secret check, push `work` to `origin`, then push `work` to `public` before the cutoff.
