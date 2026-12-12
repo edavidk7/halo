@@ -32,6 +32,7 @@ from lensenv.halo_data import (
     rollouts_to_preference_rows,
     write_jsonl,
 )
+from lensenv.levels import get_config
 from lensenv.llm_clients import ChatClient, build_client
 from lensenv.runner.base import Runner
 from lensenv.runner.http import HTTPRunner
@@ -287,13 +288,18 @@ def evaluate_policy_remote(
     *,
     level: int,
     n_episodes: int,
-    start_seed: int = 0,
+    start_seed: int | None = None,
     split: str = "eval",
     visual: bool = False,
     max_images: int = MAX_IMAGES_IN_CONTEXT,
     out_dir: str | Path,
 ) -> dict[str, Any]:
-    """Single-command reproducible evaluation of a base or post-trained checkpoint over `split='eval'` seeds."""
+    """Single-command reproducible evaluation of a base or post-trained checkpoint over `split='eval'` seeds.
+
+    Seeds are absolute and each split owns a disjoint range, so `start_seed` defaults to the split's first seed.
+    """
+    if start_seed is None:
+        start_seed = get_config().splits[split][0]
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     records: list[dict[str, Any]] = []
@@ -393,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     _add_client_args(p_eval)
     p_eval.add_argument("--level", type=int, required=True)
     p_eval.add_argument("--n-episodes", type=int, default=24)
-    p_eval.add_argument("--start-seed", type=int, default=0)
+    p_eval.add_argument("--start-seed", type=int, default=None, help="Default: first seed of the eval split")
     p_eval.add_argument("--out-dir", required=True)
 
     args = parser.parse_args(argv)

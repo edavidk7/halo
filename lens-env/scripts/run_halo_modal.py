@@ -7,10 +7,14 @@ Runs two clean Modal images in one app:
 
 Usage (from your local terminal, authenticated with `modal setup`):
     MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run lens-env/scripts/run_halo_modal.py --mode smoke
-    MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run lens-env/scripts/run_halo_modal.py --mode train --level 2 --rounds 2
+    MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run --detach lens-env/scripts/run_halo_modal.py --mode train \
+        --level 2 --rounds 2 --n-demos 128 --n-rollout-seeds 32 --group-size 4 --fork-turns 1 --n-eval 24 \
+        --n-shards 8 --run-name level2-run1
+
+`--mode train` runs a remote orchestrator that fans eval, demo and rollout shards out over H200 containers; a rerun
+with the same `--run-name` reuses every finished stage in the volume.
 """
 
-from __future__ import annotations
 
 import json
 import subprocess
@@ -62,9 +66,16 @@ volume = modal.Volume.from_name("halo-lensenv-runs", create_if_missing=True, ver
 app = modal.App(APP_NAME)
 
 
-@app.cls(image=jax_image, gpu="T4", volumes={"/mnt/halo": volume}, timeout=3600, max_containers=8)
+@app.cls(image=jax_image, gpu="T4", volumes={"/mnt/halo": volume}, timeout=3600, scaledown_window=1800)
 class LensSessionWorker:
-    """Stateful T4 worker running JAX + herculens lensenv jobs."""
+    """Stateful T4 worker running JAX + herculens lensenv jobs.
+
+    Episode sessions live in the container's memory, so every caller binds its own `shard`: each parameter value
+    gets its own container pool, and one sequential caller per shard keeps every session_step on the container that
+    ran its session_start. The long scaledown window outlives the slowest policy turn.
+    """
+
+    shard: str = modal.parameter(default="default")
 
     @modal.enter()
     def _enter(self) -> None:
@@ -81,8 +92,8 @@ class LensSessionWorker:
 class _AppModalRunner:
     """Runner protocol adapter calling this app's LensSessionWorker."""
 
-    def __init__(self) -> None:
-        self._worker = LensSessionWorker()
+    def __init__(self, shard: str = "default") -> None:
+        self._worker = LensSessionWorker(shard=shard)
 
     def call(self, job: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._worker.call.remote(job, payload)
@@ -300,6 +311,225 @@ def run_halo_pipeline(
     return summary
 
 
+BASE_MODEL = "thinkingmachines/Inkling-2-Mini"
+_RUNS = Path("/mnt/halo/runs")
+_SFT_TEMPLATE = Path("/workspace/lens-env/halo_configs/inkling2-mini-sft-lora.yaml")
+_GRPO_TEMPLATE = Path("/workspace/lens-env/halo_configs/inkling2-mini-offline-grpo-lora.yaml")
+_GPU_FN = {"image": halo_hopper_image, "gpu": "H200", "volumes": {"/mnt/halo": volume}}
+
+
+def _shards(seeds: list[int], n_shards: int) -> list[list[int]]:
+    """Split `seeds` into at most `n_shards` contiguous, non-empty chunks."""
+    n = max(1, min(n_shards, len(seeds)))
+    size, extra = divmod(len(seeds), n)
+    out, i = [], 0
+    for k in range(n):
+        step = size + (1 if k < extra else 0)
+        out.append(seeds[i : i + step])
+        i += step
+    return out
+
+
+def _concat_jsonl(paths: list[Path], dest: Path) -> int:
+    rows = 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with dest.open("w", encoding="utf-8") as out:
+        for p in paths:
+            if not p.exists():
+                continue
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    out.write(line + "\n")
+                    rows += 1
+    return rows
+
+
+@app.function(**_GPU_FN, timeout=6 * 3600)
+def eval_shard(
+    model: str, level: int, seeds: list[int], visual: bool, max_tokens: int, out_dir: str, shard: str
+) -> list[dict[str, Any]]:
+    """Greedy held-out eval of `model` on `split='eval'` seeds; returns one record per episode."""
+    from lensenv.halo_data import read_jsonl  # noqa: PLC0415
+    from lensenv.llm_clients import build_client  # noqa: PLC0415
+    from lensenv.rollout_collect import evaluate_policy_remote  # noqa: PLC0415
+
+    volume.reload()
+    client = build_client("transformers", model, temperature=0.0, max_tokens=max_tokens)
+    records: list[dict[str, Any]] = []
+    for seed in seeds:
+        seed_dir = Path(out_dir) / f"seed{seed}"
+        evaluate_policy_remote(
+            _AppModalRunner(shard), client, level=level, n_episodes=1, start_seed=seed,
+            split="eval", visual=visual, out_dir=seed_dir,
+        )
+        records.extend(read_jsonl(seed_dir / "eval_episodes.jsonl"))
+        volume.commit()
+    return records
+
+
+@app.function(**_GPU_FN, timeout=8 * 3600)
+def rollout_shard(
+    model: str, level: int, seeds: list[int], group_size: int, fork_turns: int, visual: bool,
+    max_tokens: int, temperature: float, out_dir: str, shard: str,
+) -> dict[str, Any]:
+    """Collect grouped train-split rollouts of `model` and export Halo SFT / Offline GRPO / DPO JSONLs."""
+    from lensenv.llm_clients import build_client  # noqa: PLC0415
+    from lensenv.rollout_collect import collect_policy_rollouts  # noqa: PLC0415
+
+    volume.reload()
+    client = build_client("transformers", model, temperature=temperature, max_tokens=max_tokens)
+    res = collect_policy_rollouts(
+        _AppModalRunner(shard), client, level=level, seeds=seeds, group_size=group_size,
+        split="train", visual=visual, fork_turns=fork_turns, out_dir=out_dir,
+    )
+    volume.commit()
+    return res
+
+
+@app.function(image=halo_hopper_image, volumes={"/mnt/halo": volume}, timeout=4 * 3600)
+def demo_shard(level: int, seeds: list[int], policy: str, visual: bool, min_score: float, out_dir: str) -> dict:
+    """Export scripted train-split baseline demonstrations for `seeds` as Halo SFT rows."""
+    from lensenv.rollout_collect import collect_baseline_sft  # noqa: PLC0415
+
+    out = Path(out_dir)
+    res = collect_baseline_sft(
+        _AppModalRunner(f"demo-{seeds[0]}"), level=level, n_episodes=len(seeds), start_seed=seeds[0],
+        split="train", policy=policy, visual=visual, min_score=min_score,
+        out_path=out / "sft.jsonl", image_dir=out / "images" if visual else None,
+    )
+    volume.commit()
+    return res
+
+
+@app.function(**_GPU_FN, timeout=8 * 3600)
+def train_and_merge(kind: str, updates: dict[str, Any], merged_dir: str) -> str:
+    """Run Halo LoRA SFT (`kind='sft'`) or Offline GRPO (`kind='grpo'`), then merge the adapter to bf16."""
+    volume.reload()
+    template, script = {
+        "sft": (_SFT_TEMPLATE, "scripts/training/sft.py"),
+        "grpo": (_GRPO_TEMPLATE, "scripts/training/grpo/offline.py"),
+    }[kind]
+    out_dir = Path(updates["output_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg = _write_yaml_override(template, out_dir.parent / f"{kind}.yaml", updates)
+    _run(["python", script, str(cfg), "--report_to=none"])
+    ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
+    adapter = ckpts[-1] if ckpts else out_dir
+    _run(["python", "scripts/after_training/merge_peft_adapters.py",
+          "--adapter_dir", str(adapter), "--output_dir", merged_dir])
+    volume.commit()
+    return merged_dir
+
+
+def _eval_all(model: str, level: int, n_eval: int, visual: bool, max_tokens: int, out_dir: Path,
+              n_shards: int) -> dict[str, Any]:
+    from lensenv.levels import get_config  # noqa: PLC0415 - resolved inside Modal container
+
+    first = get_config().splits["eval"][0]
+    chunks = _shards(list(range(first, first + n_eval)), n_shards)
+    tag = out_dir.name
+    args = [(model, level, c, visual, max_tokens, str(out_dir), f"{tag}-{k}") for k, c in enumerate(chunks)]
+    records = [r for shard in eval_shard.starmap(args) for r in shard]
+    scores = [float(r["reward"]) for r in records]
+    mean = sum(scores) / len(scores)
+    var = sum((s - mean) ** 2 for s in scores) / max(1, len(scores) - 1)
+    report = {"model": model, "level": level, "visual": visual, "split": "eval", "n_episodes": len(scores),
+              "mean_reward": round(mean, 4), "stderr": round((var / len(scores)) ** 0.5, 4),
+              "rewards": {r["seed"]: r["reward"] for r in records}}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    volume.commit()
+    print(f"[eval] {tag}: {report['mean_reward']} ± {report['stderr']} (n={len(scores)})", flush=True)
+    return report
+
+
+@app.function(image=halo_hopper_image, volumes={"/mnt/halo": volume}, timeout=24 * 3600)
+def orchestrate_train(
+    level: int, visual: bool, rounds: int, n_demos: int, demo_policy: str, n_rollout_seeds: int,
+    group_size: int, fork_turns: int, n_eval: int, max_tokens: int, n_shards: int, run_name: str,
+    base_eval: bool, start_model: str,
+) -> dict[str, Any]:
+    """Sharded Path 1: base eval -> demos -> SFT -> eval -> rounds of (rollouts -> Offline GRPO -> eval).
+
+    Stages whose output already exists in the volume are reused, so a rerun resumes after a failure.
+    """
+    work = _RUNS / run_name
+    work.mkdir(parents=True, exist_ok=True)
+    summary_path = work / "run_summary.json"
+    summary: dict[str, Any] = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+    summary.update(level=level, visual=visual, run_name=run_name)
+
+    def save() -> None:
+        summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        volume.commit()
+
+    def evaluate(model: str, name: str) -> dict[str, Any]:
+        report_path = work / name / "eval_report.json"
+        if report_path.exists():
+            return json.loads(report_path.read_text())
+        return _eval_all(model, level, n_eval, visual, max_tokens, work / name, n_shards)
+
+    if base_eval:
+        summary["eval_base"] = evaluate(BASE_MODEL, "eval_base")
+        save()
+
+    current = start_model
+    if not current:
+        merged_sft = work / "ckpt_sft_merged"
+        if not (merged_sft / "config.json").exists():
+            demo_dir = work / "demos"
+            chunks = _shards(list(range(n_demos)), n_shards)
+            args = [(level, c, demo_policy, visual, 0.5, str(demo_dir / f"shard{k}")) for k, c in enumerate(chunks)]
+            summary["demos"] = list(demo_shard.starmap(args))
+            volume.reload()
+            sft_jsonl = work / "sft_warmstart.jsonl"
+            summary["n_sft_rows"] = _concat_jsonl([demo_dir / f"shard{k}" / "sft.jsonl"
+                                                   for k in range(len(chunks))], sft_jsonl)
+            save()
+            train_and_merge.remote("sft", {
+                "model_name_or_path": BASE_MODEL, "dataset": str(sft_jsonl), "packing": not visual,
+                "output_dir": str(work / "ckpt_sft_lora"), "dataset_num_proc": 2,
+            }, str(merged_sft))
+            volume.reload()
+        current = str(merged_sft)
+        summary["eval_sft"] = evaluate(current, "eval_sft")
+        save()
+
+    for r in range(1, rounds + 1):
+        rd = work / f"round{r}"
+        merged = rd / "ckpt_grpo_merged"
+        if not (merged / "config.json").exists():
+            start = 100_000 + (r - 1) * n_rollout_seeds
+            chunks = _shards(list(range(start, start + n_rollout_seeds)), n_shards)
+            args = [(current, level, c, group_size, fork_turns, visual, max_tokens, 0.8,
+                     str(rd / "data" / f"shard{k}"), f"r{r}-{run_name}-{k}") for k, c in enumerate(chunks)]
+            rolls = list(rollout_shard.starmap(args))
+            volume.reload()
+            grpo_ds = rd / "offline_grpo.jsonl"
+            n_groups = _concat_jsonl([rd / "data" / f"shard{k}" / "offline_grpo.jsonl"
+                                      for k in range(len(chunks))], grpo_ds)
+            n_roll = sum(x["n_rollouts"] for x in rolls)
+            summary[f"round{r}_rollouts"] = {
+                "n_rollouts": n_roll, "n_offline_grpo_groups": n_groups,
+                "mean_reward": round(sum(x["mean_reward"] * x["n_rollouts"] for x in rolls) / max(1, n_roll), 4),
+            }
+            save()
+            if n_groups == 0:
+                raise RuntimeError(f"round {r}: no non-degenerate rollout groups; nothing to train on")
+            train_and_merge.remote("grpo", {
+                "model_name_or_path": current, "dataset": str(grpo_ds),
+                "output_dir": str(rd / "ckpt_grpo_lora"), "dataset_num_proc": 2,
+            }, str(merged))
+            volume.reload()
+        current = str(merged)
+        summary[f"eval_round{r}"] = evaluate(current, f"eval_round{r}")
+        save()
+
+    summary["final_model"] = current
+    save()
+    return summary
+
+
 @app.local_entrypoint()
 def main(
     mode: str = "smoke",
@@ -307,26 +537,30 @@ def main(
     visual: bool = True,
     rounds: int = 1,
     n_demos: int = 4,
+    demo_policy: str = "staged",
     n_rollout_seeds: int = 1,
     group_size: int = 2,
     fork_turns: int = 0,
     n_eval: int = 2,
     max_tokens: int = 1024,
+    n_shards: int = 8,
+    base_eval: bool = True,
+    start_model: str = "",
     run_name: str = "modal-smoke",
 ) -> None:
-    if mode == "train" and n_demos == 4:
-        n_demos, n_rollout_seeds, group_size, fork_turns, n_eval = 64, 32, 4, 1, 24
-    res = run_halo_pipeline.remote(
-        mode=mode,
-        level=level,
-        visual=visual,
-        rounds=rounds,
-        n_demos=n_demos,
-        n_rollout_seeds=n_rollout_seeds,
-        group_size=group_size,
-        fork_turns=fork_turns,
-        n_eval=n_eval,
-        max_tokens=max_tokens,
-        run_name=run_name,
-    )
+    if mode == "smoke":
+        res = run_halo_pipeline.remote(
+            mode=mode, level=level, visual=visual, rounds=rounds, n_demos=n_demos,
+            n_rollout_seeds=n_rollout_seeds, group_size=group_size, fork_turns=fork_turns,
+            n_eval=n_eval, max_tokens=max_tokens, run_name=run_name,
+        )
+    elif mode == "train":
+        res = orchestrate_train.remote(
+            level=level, visual=visual, rounds=rounds, n_demos=n_demos, demo_policy=demo_policy,
+            n_rollout_seeds=n_rollout_seeds, group_size=group_size, fork_turns=fork_turns, n_eval=n_eval,
+            max_tokens=max_tokens, n_shards=n_shards, run_name=run_name, base_eval=base_eval,
+            start_model=start_model,
+        )
+    else:
+        raise ValueError(f"unknown mode {mode!r}; use 'smoke' or 'train'")
     print(json.dumps(res, indent=2))
