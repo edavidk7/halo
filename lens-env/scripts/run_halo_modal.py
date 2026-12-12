@@ -24,7 +24,8 @@ from typing import Any
 import modal
 
 APP_NAME = "halo-lensenv-inkling2-mini"
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+# Inside a container this file sits at /root, and the local directories below are already mounted.
+_REPO_ROOT = Path(__file__).resolve().parents[2] if modal.is_local() else Path("/")
 _LENS_ROOT = _REPO_ROOT / "lens-env"
 
 jax_image = (
