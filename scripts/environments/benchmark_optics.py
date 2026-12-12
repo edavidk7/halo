@@ -551,26 +551,52 @@ def run_episode(
     }
 
 
+def _stderr(values: list[float]) -> float:
+    return float(np.std(values, ddof=1) / np.sqrt(len(values))) if len(values) > 1 else 0.0
+
+
+def _self_submitted(result: dict[str, Any]) -> bool:
+    return bool(result["submitted"]) and not result.get("forced_submit", False)
+
+
+def _running_line(results: list[dict[str, Any]]) -> str:
+    """Mean total score so far (overall with stderr, then per difficulty) and how episodes ended."""
+    totals = [r["scores"]["total"] for r in results]
+    parts = [f"running n={len(results)} total={np.mean(totals):.3f}±{_stderr(totals):.3f}"]
+    for diff in ("easy", "medium", "hard"):
+        bucket = [r["scores"]["total"] for r in results if r["difficulty"] == diff]
+        if bucket:
+            parts.append(f"{diff}={np.mean(bucket):.3f}(n={len(bucket)})")
+    self_pct = 100.0 * np.mean([_self_submitted(r) for r in results])
+    forced_pct = 100.0 * np.mean([bool(r.get("forced_submit")) for r in results])
+    parts.append(f"self-submit={self_pct:.0f}% forced={forced_pct:.0f}%")
+    return " | ".join(parts)
+
+
 def _print_summary(results: list[dict[str, Any]]) -> None:
     by_diff: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in results:
         by_diff[r["difficulty"]].append(r)
 
     print("\n=== 3D Optical Black-Box Benchmark Summary ===")
-    print(f"{'Split':<10} {'N':>4} {'Total':>8} {'Center':>8} {'Type':>8} {'Param':>8} {'Shots':>7} {'Submit%':>8}")
-    print("-" * 68)
+    print(f"{'Split':<10} {'N':>4} {'Total':>8} {'SE':>7} {'Center':>8} {'Type':>8} {'Param':>8} {'Shots':>7} "
+          f"{'Submit%':>8} {'Self%':>7}")
+    print("-" * 84)
     for split in ("easy", "medium", "hard", "ALL"):
         bucket = results if split == "ALL" else by_diff.get(split, [])
         if not bucket:
             continue
         n = len(bucket)
-        tot = float(np.mean([r["scores"]["total"] for r in bucket]))
+        totals = [r["scores"]["total"] for r in bucket]
+        tot = float(np.mean(totals))
         cen = float(np.mean([r["scores"]["center"] for r in bucket]))
         typ = float(np.mean([r["scores"]["port_type"] for r in bucket]))
         par = float(np.mean([r["scores"]["port_param"] for r in bucket]))
         sh = float(np.mean([r["shots_used"] for r in bucket]))
         sub = 100.0 * float(np.mean([1.0 if r["submitted"] else 0.0 for r in bucket]))
-        print(f"{split:<10} {n:>4} {tot:>8.3f} {cen:>8.3f} {typ:>8.3f} {par:>8.3f} {sh:>7.1f} {sub:>7.1f}%")
+        own = 100.0 * float(np.mean([1.0 if _self_submitted(r) else 0.0 for r in bucket]))
+        print(f"{split:<10} {n:>4} {tot:>8.3f} {_stderr(totals):>7.3f} {cen:>8.3f} {typ:>8.3f} {par:>8.3f} {sh:>7.1f} "
+              f"{sub:>7.1f}% {own:>6.1f}%")
 
 
 def main() -> None:
@@ -638,10 +664,13 @@ def main() -> None:
                     f"[{len(results)}/{len(rows)}] {res['id']} ({res['difficulty']}): "
                     f"total={res['scores']['total']:.3f} center={res['scores']['center']:.2f} "
                     f"type={res['scores']['port_type']:.2f} param={res['scores']['port_param']:.2f} "
-                    f"shots={res['shots_used']}/{res['max_experiments']} ({res['elapsed_s']}s)"
+                    f"shots={res['shots_used']}/{res['max_experiments']} turns={len(res['trace'])} "
+                    f"end={'forced' if res.get('forced_submit') else 'self' if res['submitted'] else 'none'} "
+                    f"({res['elapsed_s']}s)"
                     + (f" ERROR={res['error']}" if res["error"] else ""),
                     flush=True,
                 )
+                print(f"    {_running_line(results)}", flush=True)
 
     _print_summary(results)
     print(f"\nSaved full trajectories to {args.output}")
