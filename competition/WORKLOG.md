@@ -1,6 +1,6 @@
 # Engineering Worklog — `ft-inkling` (`thinkingmachines/Inkling-2-Mini`; focus moved from `lens-env` to `optical_black_box`)
 
-Last updated: 2026-12-12 ~17:45 UTC (lens-env dropped; optical black-box base eval next)
+Last updated: 2026-12-12 ~18:20 UTC (optical black-box base eval running with the fixed harness)
 Branch: `work` (descends from `halo/competition` tip `f46dfdbb0bd1217101ed308fd449485d0602d01e`, Halo 1.3.1)
 Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 
@@ -105,6 +105,14 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - Fixed: noise seeded by SHA-256 of the box (`build_noise_rng`) instead of process-salted `hash()`, in the environment and the benchmark; disjoint box-seed splits (train `[0, 1e9)`, eval `[1e9, 2e9)`, rows carry `seed` and `split`, `--split` on the dataset script); one system prompt in `optics/prompts.py` (torch-free) shared by the environment and `benchmark_optics.py`. 19 optics CPU tests pass (run with `halo` stubbed, not yet in the image).
 - The generator already writes the `answer` column (an earlier note said it did not).
 
+### Optical black-box base eval: harness fixes (2026-12-12, `990e30b3`)
+- First base eval (`runs/optics/base-eval60`, 60 eval-split boxes, 20 per difficulty, greedy, `max_tokens` 4096, vLLM `--enable-auto-tool-choice --tool-call-parser inkling --reasoning-parser inkling`): **0.000 on all 60, 0 submissions**. Tool calls parse fine (6–8 shots a box). 177 replies were cut at the cap inside the thinking block (finished replies: median 253 tokens); 59 of 60 episodes ended on a cut reply; the benchmark stopped after 2 nudges with no hypothesis.
+- Causes: Inkling 2's chat template defaults to `reasoning_effort` 0.9 and re-renders `reasoning_content` of past turns, so each runaway thought (~4.1k tokens) was fed back; the benchmark aborted an episode on malformed tool-call JSON.
+- Tried and not enough: vLLM `thinking_token_budget` (the Inkling reasoning parser closes the whole message when the cap binds, so no tool call follows); `reasoning_effort: none` and a named `tool_choice` on a final turn (Mini still thinks ~8k tokens).
+- Fix in `benchmark_optics.py` (OpenAI provider): past assistant turns keep only text and tool calls (prompts stay ~3.9k tokens); `--thinking_level` goes out as the template's `reasoning_effort`; malformed tool arguments come back as an argument error; an episode that ends without a submission gets one last turn prefilled into its JSON answer (`continue_final_message`, no thinking block), recorded as `forced_submit`. 6-box check (`base-check6-prefill`, effort medium, `max_tokens` 8192): 100% graded, mean 0.195 (easy 0.27, medium 0.19, hard 0.12; n=6, not a result).
+- `scripts/environments/modal_optics_eval.py`: one-H200 Modal eval (eval-split dataset → vLLM → benchmark → `runs/optics/<out-name>`). Full base run `base-eval60-v2` launched with effort medium, `max_tokens` 8192.
+- Implication for training: Mini rarely submits on its own; the rollout collector must use the same harness (history without reasoning, forced final answer), and GRPO should reward submitting before the budget runs out.
+
 ## 3. Environment & Infrastructure Notes
 
 - **`rci4` (`/mnt/personal/korcadav/`)**:
@@ -122,7 +130,7 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 ## 4. What Is Left To Do — Both Environments (Priority Order)
 
 ### A. Optical Black-Box (`optical_black_box`) — current focus
-1. **Base eval of Inkling-2-Mini** on 60 eval-split boxes (20 per difficulty) with vLLM (`--tool-call-parser inkling`), 1 H200 on Modal. Untested: Mini's tool calls through vLLM's Inkling parser.
+1. **Base eval of Inkling-2-Mini** on 60 eval-split boxes: running (`base-eval60-v2`); tool calls through vLLM's Inkling parser verified.
 2. **Offline training loop for Mini** (Halo refuses live environmental GRPO on Mini): rollout collector over the environment + vLLM, Offline GRPO rows (prompt sizes measured first), train → merge → export → eval, as for lens-env. Consider rejection-sampling SFT on all turns of the best episodes, since GRPO groups only cover early turns.
 3. **Remaining fixes**: the tool schemas are still written twice (environment and benchmark); the benchmark adds a wall-clock line to the user prompt that training would not see; no lifecycle tests (`build_environment` → reset → `fire_laser` → budget → submit → grade); no `context_fields`/difficulty slices config; `fire_laser` does not enforce its documented ±12 mm / ±45° ranges; an all-empty hypothesis scores ~0.2 on easy boxes from correctly empty ports; `is_solvable_box` checks reachability, not identifiability; Dan's scripts stub `halo` only when torch is missing.
 4. **Gates in the image**: `ruff`, `pytest -m cpu tests/cpu/conventions tests/cpu/environments`; document `optical_black_box` in `agent-docs/training-methods/async-grpo/environments/README.md` and `skills/docs/docs-ownership.md`.
