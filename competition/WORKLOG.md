@@ -1,7 +1,7 @@
 # Engineering Worklog — `ft-inkling` (`thinkingmachines/Inkling-2-Mini`; focus moved from `lens-env` to `optical_black_box`)
 
-Last updated: 2026-12-12 ~18:20 UTC (optical black-box base eval running with the fixed harness)
-Branch: `work` (descends from `halo/competition` tip `f46dfdbb0bd1217101ed308fd449485d0602d01e`, Halo 1.3.1)
+Last updated: 2026-12-12 ~18:50 UTC (optical black-box base eval done: 0.202 ± 0.016)
+Branch: `work` (descends from Halo's `competition` tip `f46dfdbb0bd1217101ed308fd449485d0602d01e`, Halo 1.3.1)
 Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 
 ## 1. Track & Architecture Decisions
@@ -18,7 +18,7 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 ## 2. What Has Been Built & Verified
 
 ### Branch & setup (`738dd326`, `c8f7a5d0`, `8e35c8da`)
-- Merged `halo/competition` (Halo 1.3.1, `f46dfdbb`) and `origin/lensing-env` (`3735557c`) into `work`.
+- Merged Halo's `competition` (Halo 1.3.1, `f46dfdbb`) and `origin/lensing-env` (`3735557c`) into `work`.
 - Updated `base_commit` to `f46dfdbb0bd1217101ed308fd449485d0602d01e`, set `track: "ft-inkling"`, `extra.model: "thinkingmachines/Inkling-2-Mini"`, and recorded acknowledgment in `competition/SUBMISSION.md`.
 - Cleaned up temporary `training_infra` branch (deleted locally, on `origin`, and on `rci4`).
 
@@ -113,6 +113,21 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - `scripts/environments/modal_optics_eval.py`: one-H200 Modal eval (eval-split dataset → vLLM → benchmark → `runs/optics/<out-name>`). Full base run `base-eval60-v2` launched with effort medium, `max_tokens` 8192.
 - Implication for training: Mini rarely submits on its own; the rollout collector must use the same harness (history without reasoning, forced final answer), and GRPO should reward submitting before the budget runs out.
 
+### Optical black-box base result (2026-12-12, `base-eval60-v2`)
+- Inkling-2-Mini, 60 eval-split boxes (seed 0, `--split eval`, 20 per difficulty), greedy, `max_tokens` 8192, `--thinking_level medium`, forced final answer when no submission; 1 H200, 26 min, 0 errors.
+
+  | Split | n | Total | All-empty floor | Center | Port type | Port param | Shots |
+  |---|---|---|---|---|---|---|---|
+  | easy | 20 | 0.248 ± 0.029 | 0.239 | 0.302 | 0.450 | 0.037 | 6.2 |
+  | medium | 20 | 0.224 ± 0.027 | 0.156 | 0.195 | 0.392 | 0.096 | 8.4 |
+  | hard | 20 | 0.134 ± 0.023 | 0.053 | 0.191 | 0.200 | 0.040 | 8.4 |
+  | all | 60 | **0.202 ± 0.016** | 0.149 | 0.229 | 0.347 | 0.058 | 7.7 |
+
+- The all-empty floor is the grade of a hypothesis with every slot `empty` on the same boxes. Mini is ~0.05 above it overall and within noise of it on easy boxes; parameter credit is near zero.
+- 59 of 60 answers came from the forced final turn; 1 episode called `submit_hypothesis` itself. Mini fires ~8 shots, then reasons until the token cap.
+- Training targets: submit unprompted, choose discriminating shots, read parameters. Report a trained model against both 0.202 and the 0.149 floor.
+- Docs: `agent-docs/training-methods/async-grpo/environments/tasks/optical-black-box.md` (environment, reward, data splits, benchmark), registry and runtime rows in the environments README, ownership row in `skills/docs/docs-ownership.md`.
+
 ## 3. Environment & Infrastructure Notes
 
 - **`rci4` (`/mnt/personal/korcadav/`)**:
@@ -130,7 +145,7 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 ## 4. What Is Left To Do — Both Environments (Priority Order)
 
 ### A. Optical Black-Box (`optical_black_box`) — current focus
-1. **Base eval of Inkling-2-Mini** on 60 eval-split boxes: running (`base-eval60-v2`); tool calls through vLLM's Inkling parser verified.
+1. **Base eval**: done, 0.202 ± 0.016 (all-empty floor 0.149), `runs/optics/base-eval60-v2`.
 2. **Offline training loop for Mini** (Halo refuses live environmental GRPO on Mini): rollout collector over the environment + vLLM, Offline GRPO rows (prompt sizes measured first), train → merge → export → eval, as for lens-env. Consider rejection-sampling SFT on all turns of the best episodes, since GRPO groups only cover early turns.
 3. **Remaining fixes**: the tool schemas are still written twice (environment and benchmark); the benchmark adds a wall-clock line to the user prompt that training would not see; no lifecycle tests (`build_environment` → reset → `fire_laser` → budget → submit → grade); no `context_fields`/difficulty slices config; `fire_laser` does not enforce its documented ±12 mm / ±45° ranges; an all-empty hypothesis scores ~0.2 on easy boxes from correctly empty ports; `is_solvable_box` checks reachability, not identifiability; Dan's scripts stub `halo` only when torch is missing.
 4. **Gates in the image**: `ruff`, `pytest -m cpu tests/cpu/conventions tests/cpu/environments`; document `optical_black_box` in `agent-docs/training-methods/async-grpo/environments/README.md` and `skills/docs/docs-ownership.md`.

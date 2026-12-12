@@ -25,6 +25,7 @@ An episode ends when the environment reports it done, or at `max_turns`.
 | `code_contests` | `CodeContestsEnvironment` | scratchpad test tool, `submit_solution` (+ [`notes`](tasks/code-contests/tools.md#notes) under `notes`) | 15 |
 | `codeforces` | `CodeContestsEnvironment` | same, graded by token comparison | 15 |
 | `mcp` | `NativeMCPClientEnvironment` | whatever the server advertises | 10 |
+| `optical_black_box` | `OpticalBlackBoxEnvironment` | `fire_laser`, `submit_hypothesis` | 24 |
 
 The last column is the class's own turn budget, which `max_turns: null` keeps.
 
@@ -37,7 +38,7 @@ Actors run environments on CPU and inherit the `ray start` daemon's environment,
 | Environment | Actor nodes need |
 |---|---|
 | `code_contests`, `codeforces`, `swe` | A sandbox backend and a large `TMPDIR` ([Code Execution Sandboxes](sandbox.md)) |
-| `react_math`, `native_math`, `native_coding`, closed-book `exam_qa` | Nothing beyond the image (in-process tools) |
+| `react_math`, `native_math`, `native_coding`, closed-book `exam_qa`, `optical_black_box` | Nothing beyond the image (in-process tools) |
 | `react_search`, `qa_search`, `native_combined`, open-book `exam_qa` | Outbound network. `SERPER_API_KEY` / `BRAVE_API_KEY` / `TAVILY_API_KEY` / `KEENABLE_API_KEY` picks a keyed search backend, else keyless DuckDuckGo. `search_backend` names one instead ([QA Benchmarks](tasks/qa-benchmarks.md#configuration)) |
 | `mcp` | The preset's launcher on `PATH` (`npx`; `uvx` for `fetch`) and its credential. An SSE server needs only network to `server_url` |
 
@@ -90,6 +91,7 @@ Reward and penalty knobs are magnitudes (≥ 0); a negative value raises. A bare
 - [Code Contests](tasks/code-contests/README.md) grades competitive programming on hidden tests.
 - [SWE](tasks/swe.md) gives an agent a persistent workspace.
 - [QA Benchmarks](tasks/qa-benchmarks.md) covers `qa_search` and `exam_qa`.
+- [Optical Black-Box](tasks/optical-black-box.md) identifies a sealed optical cube from laser measurements.
 
 **Infrastructure and authoring**
 
