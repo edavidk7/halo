@@ -72,6 +72,15 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - Shards now run `lensenv.runner.http` inside their own container from a separate JAX venv (`/opt/jaxenv`, `XLA_PYTHON_CLIENT_PREALLOCATE=false`) and talk to it over `HTTPRunner`: one GPU per shard. Only demo collection (CPU container) still calls the T4 worker.
 - HF `generate` on Mini is launch-bound (policy process ~95% CPU, GPU ~22%) because decode runs eager attention over 48 layer calls a token; per-episode time decides the rollout budget.
 
+### Policy sampling moved to vLLM (2026-12-12)
+- Measured HF `generate` on Mini (smoke `modal-smoke-1212e`, L1, `max_tokens=1024`): 90–220 s a turn (~5 tok/s), ~25 min a 10-turn episode. Too slow for any real rollout budget.
+- `public.ecr.aws/whitecircle/halo:vllm-0.34.0rc1.dev1133` registers `Inkling2LoopForConditionalGeneration`. Release with `--quantization inkling2 --moe-backend triton`: 160 s load, 1024 tokens in 8.3 s single-stream.
+- That build refuses transformers' re-serialized config (`loop_num_passes ... need loop_config.is_varloop=true`) and bf16 expert banks. `_export_for_vllm` therefore writes `<merged>_vllm` = the release files with every merged **non-expert** tensor swapped in (cast to the release dtype); experts stay the release's NVFP4/MXFP8 (valid because the LoRA targets text attention only).
+- Eval/rollout shards (`vllm_image` + `/opt/jaxenv`) serve the policy with vLLM, run 8 co-located lensenv servers, and play ~16 episodes concurrently through `OpenAICompatibleClient`. Training and merging stay on `halo:hopper-1.3.1`.
+- End-to-end check (`runs/evals/vllm-e2e-smoke-l2`, smoke-merged model, L2, 4 eps, `max_tokens=1536`): mean 0.4477 ± 0.2616; 2 episodes hit 0 after 12 invalid replies each (completions cut at `max_tokens` before a JSON action). Generation 44–174 s an episode.
+- Smoke `modal-smoke-1212e` passed all 5 stages on Modal (SFT → merge → rollouts → Offline GRPO → merge → eval; L1 eval 0.9869 on 2 episodes).
+- **Launched `level2-run2`**: `--level 2 --rounds 3 --n-demos 128 --n-rollout-seeds 64 --group-size 4 --fork-turns 1 --n-eval 48 --max-tokens 2048`. Results land in `/mnt/halo/runs/level2-run2/run_summary.json` (volume `halo-lensenv-runs`).
+
 ## 3. Environment & Infrastructure Notes
 
 - **`rci4` (`/mnt/personal/korcadav/`)**:
