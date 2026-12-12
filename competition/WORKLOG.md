@@ -1,6 +1,6 @@
-# Engineering Worklog — `ft-inkling` (`thinkingmachines/Inkling-2-Mini` on `lens-env`)
+# Engineering Worklog — `ft-inkling` (`thinkingmachines/Inkling-2-Mini`; focus moved from `lens-env` to `optical_black_box`)
 
-Last updated: 2026-12-12 15:15 UTC (Modal session, `level2-grpo1` in progress)
+Last updated: 2026-12-12 ~17:45 UTC (lens-env dropped; optical black-box base eval next)
 Branch: `work` (descends from `halo/competition` tip `f46dfdbb0bd1217101ed308fd449485d0602d01e`, Halo 1.3.1)
 Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 
@@ -93,6 +93,18 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - `eval_base` 0.6921 ± 0.037 (n=48). Round 1 rollouts: 20 of 24 seeds finished after ~1h50m at mean 0.857 (T=0.8); long episodes make a slow tail. Many groups score 0.95–0.99 across all members, so few carry an advantage; if round 1 gives too few informative groups, oversample hard seeds or failing L2 categories.
 - RCI (`rci4`, SLURM, H200 NVL) was tried and dropped: no Docker (Apptainer only), a 30-min interactive job and a full queue (23 of 24 GPUs busy). `~/personal/apptainer/` there holds `halo-hopper-1.3.1.sif` and `vllm-inkling2.sif` (vLLM 0.34.0rc1.dev1133); the repo clone is `~/personal/halo-private`.
 
+### `level2-grpo2` and dropping lens-env (2026-12-12)
+- `level2-grpo1` round 1 was nearly a no-op: Halo kept 23 of 45 groups (every turn-1 fork prompt exceeded `max_prompt_length=4096` once its images expand, ~5.5k tokens; the rest tied), giving a few optimizer steps inside an 8-step warmup. eval_round1 0.6756 ± 0.037 vs base 0.6921. Stopped.
+- `7dc10d86`: Offline GRPO template now 8192 prompt / 4096 completion tokens, grad-accum 4, warmup 2, 2 epochs; the orchestrator reuses a round's collected rollouts. `level2-grpo2` (app `ap-KgxR3p7ZuLZYYQ9KmyZtt4`) retrained round 1 on the same base rollouts: 45/45 groups kept, 802 s on 1 H200, no OOM.
+- **eval_round1 0.6698 ± 0.0392** (n=48); paired with base −0.022 ± 0.026 (13 seeds better, 15 worse): no measurable effect. Likely causes: groups exist only at turns 0–1 while episodes are decided later; rollouts average ~0.81 with many groups ≈0.95+ across members, so few groups carry advantage; eval noise ≈ ±0.035.
+- `d3114266` added `lens-env/scripts/eval_local.sh` (one-command Docker eval; not run end to end) and `rollout_collect.evaluate_seeds` (parallel, resumable eval shared by the CLI and Modal).
+- **Lens-env is dropped at the participant's decision** (run stopped 2026-12-12 ~17:15 UTC). Everything stays on the volume under `runs/level2-grpo{1,2}`. Lessons that carry over: keep only actions in past assistant turns (cut replies seed loops), size `max_prompt_length` from measured prompts with images expanded, and check Halo's "Kept N/M groups" line before trusting a round.
+
+### Optical black-box review and fixes (2026-12-12, `fbc7d32d`)
+- How it works: a seeded generator builds a sealed 100 mm cube (center: empty / mirror / beamsplitter / polarizing beamsplitter / prism; each of 6 ports: empty or lens / polarizer / waveplate / slit / grating / pinhole, decentered or tilted on medium/hard). The agent calls `fire_laser` (port, offset, tilt, wavelength, polarization, screen distance, analyzer) within a 12/16/20-shot budget and reads screen peaks (position, intensity, width, polarization); `submit_hypothesis` ends the episode. A numpy simulator (ray tracing, Gaussian beams, 3D Jones polarization, dispersion, diffraction) answers in milliseconds. Grade in [0, 1]: 0.25 center + 0.35 port types + 0.40 port parameters, smooth partial credit, symmetry-aware.
+- Fixed: noise seeded by SHA-256 of the box (`build_noise_rng`) instead of process-salted `hash()`, in the environment and the benchmark; disjoint box-seed splits (train `[0, 1e9)`, eval `[1e9, 2e9)`, rows carry `seed` and `split`, `--split` on the dataset script); one system prompt in `optics/prompts.py` (torch-free) shared by the environment and `benchmark_optics.py`. 19 optics CPU tests pass (run with `halo` stubbed, not yet in the image).
+- The generator already writes the `answer` column (an earlier note said it did not).
+
 ## 3. Environment & Infrastructure Notes
 
 - **`rci4` (`/mnt/personal/korcadav/`)**:
@@ -109,29 +121,15 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 
 ## 4. What Is Left To Do — Both Environments (Priority Order)
 
-### A. Lensing Environment (`lens-env` — on `work`, Path 1 Iterative Offline RL for `Inkling-2-Mini`)
-Done: Modal end-to-end smoke, physics re-validation, vLLM sampling, eval-harness fix, base eval (0.692 ± 0.037, L2, n=48).
-1. **Finish `level2-grpo1`** (in progress): 3 GRPO rounds from base, `eval_round{r}` after each; the trained model must beat 0.692 on the same 48 seeds. If a round's groups are mostly ties, rerun with harder seeds or more forks.
-2. **`lens-env/scripts/eval_local.sh`**: the one-command local eval for judges (vLLM Inkling 2 image + JAX venv, 1 H200, 48 eval seeds, base or trained model).
-3. **Private HF repos under `dave7k`**: vLLM-ready model (release layout with trained attention swapped in), training data (rollouts / GRPO rows), eval seed spec; public only when the participant says so.
-4. **Optional if time allows**: eval the trained model at T=0.8 too; L3 training.
+### A. Optical Black-Box (`optical_black_box`) — current focus
+1. **Base eval of Inkling-2-Mini** on 60 eval-split boxes (20 per difficulty) with vLLM (`--tool-call-parser inkling`), 1 H200 on Modal. Untested: Mini's tool calls through vLLM's Inkling parser.
+2. **Offline training loop for Mini** (Halo refuses live environmental GRPO on Mini): rollout collector over the environment + vLLM, Offline GRPO rows (prompt sizes measured first), train → merge → export → eval, as for lens-env. Consider rejection-sampling SFT on all turns of the best episodes, since GRPO groups only cover early turns.
+3. **Remaining fixes**: the tool schemas are still written twice (environment and benchmark); the benchmark adds a wall-clock line to the user prompt that training would not see; no lifecycle tests (`build_environment` → reset → `fire_laser` → budget → submit → grade); no `context_fields`/difficulty slices config; `fire_laser` does not enforce its documented ±12 mm / ±45° ranges; an all-empty hypothesis scores ~0.2 on easy boxes from correctly empty ports; `is_solvable_box` checks reachability, not identifiability; Dan's scripts stub `halo` only when torch is missing.
+4. **Gates in the image**: `ruff`, `pytest -m cpu tests/cpu/conventions tests/cpu/environments`; document `optical_black_box` in `agent-docs/training-methods/async-grpo/environments/README.md` and `skills/docs/docs-ownership.md`.
+5. **One-command eval + HF repos** for the trained model and data (private under `dave7k` until the participant says otherwise).
 
-### B. Dan's 3D Optical Black-Box Environment (`optical_black_box` — on `work` as `7d07fff2`, cherry-picked from `a99b12ec`)
-1. **Branch ancestry**: done (`7d07fff2` on `work`). Stretch goal given the cutoff; lens-env comes first.
-2. **Fix 4 code/eval bugs in `halo/environments/tasks/optics/` & `scripts/environments/`**:
-   - **Deterministic RNG**: replace process-salted Python `hash(...)` in `halo/environments/tasks/optics/environment.py` (line 229) with `hashlib.sha256` so Ray actors and repeated evals share identical noise.
-   - **Unify prompt & tool loop**: remove the duplicated `_SYSTEM_PROMPT`/tool loop in `scripts/environments/benchmark_optics.py` (which already drifted on `center_u_mm`/`center_v_mm` decentering) and route eval through `OpticalBlackBoxEnvironment` / `scripts/environments/inference/eval_env.py --env_type optical_black_box`.
-   - **Dataset schema & train/eval split hygiene**: update `scripts/environments/generate_optics_dataset.py` to emit disjoint `train` vs `eval` seed splits, include an `answer` column (required by `requires_answer = True`), forward `box_spec`/`max_experiments`/`difficulty` via `context_fields`, and stamp `trajectory.info["slices"] = {"difficulty": ...}` for per-tier Halo metrics.
-   - **Add environment lifecycle tests**: expand `tests/cpu/environments/test_optical_black_box.py` to test `build_environment("optical_black_box", ...)`, `reset` → `fire_laser` → per-row budget exhaustion → `submit_hypothesis` early termination → text-JSON fallback → `_grade_episode` → `rollout_metrics`.
-3. **Pass Halo convention & doc gates**:
-   - Run `ruff` and `pytest -m cpu tests/cpu/conventions tests/cpu/environments` in Halo 1.3.1 (fix any import-layering, inline-import, docstring, or registry-roster test failures).
-   - Document `optical_black_box` in `agent-docs/training-methods/async-grpo/environments/README.md` (and `skills/docs/docs-ownership.md`).
-4. **Wire Halo training & verify Inkling-2 serving**:
-   - **If training `Inkling-2-Small` (or Qwen3/Gemma/etc.) via live Async Environmental GRPO**: add an `examples/grpo/environmental/` YAML (`environment_type: optical_black_box`, `max_turns: 24`, `rewards: [{source: environment}]`, `context_fields: [box_spec, max_experiments, difficulty]`). Pure NumPy runs natively inside Halo's Ray CPU actors with no sidecar server.
-   - **If training `Inkling-2-Mini`**: Halo refuses live Environmental GRPO on Mini (`INKLING2_LOOP`), so add an Iterative Offline RL (SFT + Offline GRPO) collector/exporter over `OpticalBlackBoxEnvironment` + `Inkling-2-Mini` LoRA configs (same Path 1 pattern as `lens-env`).
-   - **Verify `scripts/environments/modal_serve_inkling2_mini.py` & `run_inkling2_mini_optics_eval.sh` live**: `docker/vllm/patches/patch_vllm_inkling2.py` only strips `quantization_config` for `model_type == "inkling2"` (Small), not `"inkling2_loop"` (Mini) — test whether vLLM serves Mini or fall back to HF `TransformersClient` / merged bf16 weights.
-5. **Run base eval → Halo training → post-training eval**:
-   - Measure base model on held-out `eval` split (3 seeds), train with Halo, re-evaluate on the exact same held-out split, and check for general regressions.
+### B. Lensing Environment (`lens-env`) — dropped
+Base 0.6921 ± 0.037 (L2, n=48) and GRPO round 1 0.6698 ± 0.0392 stay recorded; no further work planned.
 
 ### C. Final Submission Checklist (Shared — Before Dec 13, 11:59 PM PT)
 1. **Pick the final submission scope** (single combined multi-environment post-trained model or primary environment on `ft-inkling`) and verify zero train/eval overlap plus a general capability regression check.
