@@ -23,6 +23,7 @@ import contextlib
 import gc
 import json
 import os
+import shutil
 import subprocess
 import time
 from collections.abc import Iterator
@@ -52,16 +53,18 @@ jax_image = (
     .add_local_dir(str(_LENS_ROOT / "lensenv"), remote_path="/root/lensenv")
 )
 
+_JAX_VENV = (
+    "uv venv --python 3.12 /opt/jaxenv",
+    "uv pip install --python /opt/jaxenv/bin/python 'jax[cuda12]' herculens==0.4.0 'optax>=0.2.2' tqdm "
+    "'matplotlib>=3.7' 'numpy>=1.24' 'jsonschema>=4.0' 'pyyaml>=6.0'",
+)
+
 halo_hopper_image = (
     modal.Image.from_registry("public.ecr.aws/whitecircle/halo:hopper-1.3.1")
     .entrypoint([])
     .pip_install("modal>=1.0", "jsonschema>=4.0", "pyyaml>=6.0", "uv")
     # lensenv's JAX stack in its own venv, so it shares the H200 with the policy without touching Halo's packages.
-    .run_commands(
-        "uv venv --python 3.12 /opt/jaxenv",
-        "uv pip install --python /opt/jaxenv/bin/python 'jax[cuda12]' herculens==0.4.0 'optax>=0.2.2' tqdm "
-        "'matplotlib>=3.7' 'numpy>=1.24' 'jsonschema>=4.0' 'pyyaml>=6.0'",
-    )
+    .run_commands(*_JAX_VENV)
     .env(
         {
             "PYTHONPATH": "/workspace:/workspace/lens-env",
@@ -72,6 +75,25 @@ halo_hopper_image = (
             "TMPDIR": "/mnt/halo/tmp",
             "HALO_DATA_ROOT": "/mnt/halo",
             "HALO_IN_CONTAINER": "1",
+        }
+    )
+    .add_local_dir(str(_LENS_ROOT), remote_path="/workspace/lens-env")
+)
+
+# Halo's Inkling 2 vLLM build registers Inkling2LoopForConditionalGeneration: the policy samples there, since HF
+# `generate` on Mini runs at ~5 tokens/s (launch-bound per-expert MoE loop and eager decode attention).
+vllm_image = (
+    modal.Image.from_registry("public.ecr.aws/whitecircle/halo:vllm-0.34.0rc1.dev1133")
+    .entrypoint([])
+    .run_commands("python -m pip install uv")
+    .run_commands(*_JAX_VENV)
+    .env(
+        {
+            "PYTHONPATH": "/workspace/lens-env",
+            "HF_HOME": "/mnt/halo/hf",
+            "TMPDIR": "/mnt/halo/tmp",
+            "VLLM_ENFORCE_STRICT_TOOL_CALLING": "0",
+            "LENSENV_LLM_API_KEY": "local",
         }
     )
     .add_local_dir(str(_LENS_ROOT), remote_path="/workspace/lens-env")
@@ -112,6 +134,41 @@ class _AppModalRunner:
 
     def call(self, job: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._worker.call.remote(job, payload)
+
+
+@contextlib.contextmanager
+def _colocated_lens_servers(n: int) -> Iterator[list[Any]]:
+    """`n` lensenv servers on this GPU; each serializes its fits, so concurrent episodes spread over them."""
+    with contextlib.ExitStack() as stack:
+        yield [stack.enter_context(_colocated_lens_server(8765 + i)) for i in range(n)]
+
+
+@contextlib.contextmanager
+def _vllm_policy(model: str, gpu_memory_utilization: float = 0.6, port: int = 8000) -> Iterator[str]:
+    """Serve `model` (the NVFP4 release or a merged bf16 checkpoint) with vLLM on this GPU; yield its base URL."""
+    import urllib.request  # noqa: PLC0415
+
+    served = model if model == BASE_MODEL else model + "_vllm"
+    cmd = ["vllm", "serve", served, "--port", str(port), "--served-model-name", "policy",
+           "--max-model-len", "65536", "--gpu-memory-utilization", str(gpu_memory_utilization),
+           "--moe-backend", "triton", "--enable-prefix-caching", "--quantization", "inkling2"]
+    server = subprocess.Popen(cmd)
+    try:
+        deadline = time.time() + 1800
+        while True:
+            if server.poll() is not None:
+                raise RuntimeError(f"vllm serve {model} exited with code {server.returncode}")
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5)
+                break
+            except Exception:  # noqa: BLE001 - not listening yet
+                if time.time() > deadline:
+                    raise RuntimeError(f"vllm serve {model} not healthy after 30 min") from None
+                time.sleep(5)
+        yield f"http://127.0.0.1:{port}/v1"
+    finally:
+        server.terminate()
+        server.wait(timeout=120)
 
 
 @contextlib.contextmanager
@@ -375,9 +432,9 @@ _GRPO_TEMPLATE = Path("/workspace/lens-env/halo_configs/inkling2-mini-offline-gr
 _GPU_FN = {"image": halo_hopper_image, "gpu": "H200", "volumes": {"/mnt/halo": volume}}
 
 
-def _shards(seeds: list[int], n_shards: int) -> list[list[int]]:
-    """Split `seeds` into at most `n_shards` contiguous, non-empty chunks."""
-    n = max(1, min(n_shards, len(seeds)))
+def _shards(seeds: list[int], n_shards: int, per_gpu: int = 16) -> list[list[int]]:
+    """Split `seeds` into contiguous, non-empty chunks of about `per_gpu`, over at most `n_shards` GPUs."""
+    n = max(1, min(n_shards, -(-len(seeds) // per_gpu)))
     size, extra = divmod(len(seeds), n)
     out, i = [], 0
     for k in range(n):
@@ -401,52 +458,84 @@ def _concat_jsonl(paths: list[Path], dest: Path) -> int:
     return rows
 
 
-@app.function(**_GPU_FN, timeout=6 * 3600)
+@app.function(image=halo_hopper_image, volumes={"/mnt/halo": volume}, cpu=8, memory=131072, timeout=3600)
+def export_for_vllm(merged_dir: str) -> str:
+    """Write the vLLM-loadable copy of an existing merged checkpoint."""
+    volume.reload()
+    out = _export_for_vllm(merged_dir)
+    volume.commit()
+    return out
+
+
+_VLLM_FN = {"image": vllm_image, "gpu": "H200", "cpu": 16, "memory": 65536, "volumes": {"/mnt/halo": volume}}
+
+
+@app.function(**_VLLM_FN, timeout=8 * 3600)
 def eval_shard(
-    model: str, level: int, seeds: list[int], visual: bool, max_tokens: int, out_dir: str, shard: str
+    model: str, level: int, seeds: list[int], visual: bool, max_tokens: int, out_dir: str, shard: str,
+    parallel: int = 16, env_servers: int = 8,
 ) -> list[dict[str, Any]]:
-    """Greedy held-out eval of `model` on `split='eval'` seeds; returns one record per episode."""
+    """Greedy held-out eval of `model` on `split='eval'` seeds, `parallel` episodes at a time; one record each."""
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
     from lensenv.halo_data import read_jsonl  # noqa: PLC0415
     from lensenv.llm_clients import build_client  # noqa: PLC0415
     from lensenv.rollout_collect import evaluate_policy_remote  # noqa: PLC0415
 
     volume.reload()
-    client = build_client("transformers", model, temperature=0.0, max_tokens=max_tokens)
-    records: list[dict[str, Any]] = []
-    with _colocated_lens_server() as runner:
-        for seed in seeds:
+    with _vllm_policy(model) as url, _colocated_lens_servers(env_servers) as runners:
+        client = build_client("openai", "policy", temperature=0.0, max_tokens=max_tokens, base_url=url)
+
+        def one(i_seed: tuple[int, int]) -> list[dict[str, Any]]:
+            i, seed = i_seed
             seed_dir = Path(out_dir) / f"seed{seed}"
             done = seed_dir / "eval_episodes.jsonl"
             if not done.exists():
-                evaluate_policy_remote(
-                    runner, client, level=level, n_episodes=1, start_seed=seed,
-                    split="eval", visual=visual, out_dir=seed_dir,
-                )
-                volume.commit()
-            records.extend(read_jsonl(done))
-            print(f"[eval_shard {shard}] seed {seed}: reward {records[-1]['reward']}", flush=True)
+                evaluate_policy_remote(runners[i % len(runners)], client, level=level, n_episodes=1,
+                                       start_seed=seed, split="eval", visual=visual, out_dir=seed_dir)
+            recs = read_jsonl(done)
+            print(f"[eval_shard {shard}] seed {seed}: reward {recs[-1]['reward']:.4f}", flush=True)
+            return recs
+
+        with ThreadPoolExecutor(parallel) as pool:
+            records = [r for recs in pool.map(one, enumerate(seeds)) for r in recs]
+    volume.commit()
     return records
 
 
-@app.function(**_GPU_FN, timeout=8 * 3600)
+@app.function(**_VLLM_FN, timeout=10 * 3600)
 def rollout_shard(
     model: str, level: int, seeds: list[int], group_size: int, fork_turns: int, visual: bool,
-    max_tokens: int, temperature: float, out_dir: str, shard: str,
+    max_tokens: int, temperature: float, out_dir: str, shard: str, env_servers: int = 8,
 ) -> dict[str, Any]:
-    """Collect grouped train-split rollouts of `model` and export Halo SFT / Offline GRPO / DPO JSONLs."""
+    """Grouped train-split rollouts of `model`, one thread per seed; writes the shard's merged Halo JSONLs."""
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
     from lensenv.llm_clients import build_client  # noqa: PLC0415
     from lensenv.rollout_collect import collect_policy_rollouts  # noqa: PLC0415
 
     volume.reload()
-    client = build_client("transformers", model, temperature=temperature, max_tokens=max_tokens)
-    with _colocated_lens_server() as runner:
-        res = collect_policy_rollouts(
-            runner, client, level=level, seeds=seeds, group_size=group_size,
-            split="train", visual=visual, fork_turns=fork_turns, out_dir=out_dir,
-        )
-    print(f"[rollout_shard {shard}] {res['n_rollouts']} rollouts, mean reward {res['mean_reward']}", flush=True)
+    out = Path(out_dir)
+    with _vllm_policy(model) as url, _colocated_lens_servers(env_servers) as runners:
+        client = build_client("openai", "policy", temperature=temperature, max_tokens=max_tokens, base_url=url)
+
+        def one(i_seed: tuple[int, int]) -> dict[str, Any]:
+            i, seed = i_seed
+            res = collect_policy_rollouts(
+                runners[i % len(runners)], client, level=level, seeds=[seed], group_size=group_size,
+                split="train", visual=visual, fork_turns=fork_turns, out_dir=out / f"seed{seed}",
+            )
+            print(f"[rollout_shard {shard}] seed {seed}: mean reward {res['mean_reward']}", flush=True)
+            return res
+
+        with ThreadPoolExecutor(len(seeds)) as pool:
+            per_seed = list(pool.map(one, enumerate(seeds)))
+    for name in ("offline_grpo", "sft", "preference", "rollouts_meta"):
+        _concat_jsonl([out / f"seed{s}" / f"{name}.jsonl" for s in seeds], out / f"{name}.jsonl")
+    n = sum(r["n_rollouts"] for r in per_seed)
     volume.commit()
-    return res
+    return {"n_rollouts": n, "mean_reward": sum(r["mean_reward"] * r["n_rollouts"] for r in per_seed) / max(1, n),
+            "n_offline_grpo_groups": sum(r["n_offline_grpo_groups"] for r in per_seed)}
 
 
 @app.function(image=halo_hopper_image, volumes={"/mnt/halo": volume}, timeout=4 * 3600)
@@ -462,6 +551,46 @@ def demo_shard(level: int, seeds: list[int], policy: str, visual: bool, min_scor
     )
     volume.commit()
     return res
+
+
+def _shard_keys(shard: Path) -> set[str]:
+    with shard.open("rb") as f:
+        header = json.loads(f.read(int.from_bytes(f.read(8), "little")))
+    return {k for k in header if k != "__metadata__"}
+
+
+def _export_for_vllm(merged_dir: str) -> str:
+    """Write `<merged_dir>_vllm`, the release with the merged checkpoint's non-expert tensors swapped in.
+
+    vLLM's Inkling 2 build loads only the release layout: its own `config.json` (not transformers' re-serialized one)
+    and NVFP4 / MXFP8 expert banks. The adapters train the text tower's attention alone, so the experts stay the
+    release's; every other merged tensor replaces the release's in the release's dtype. Raises if the merge changed a
+    tensor the release does not hold.
+    """
+    from huggingface_hub import snapshot_download  # noqa: PLC0415
+    from safetensors import safe_open  # noqa: PLC0415
+    from safetensors.torch import load_file, save_file  # noqa: PLC0415
+
+    release = Path(snapshot_download(BASE_MODEL))
+    src, dst = Path(merged_dir), Path(merged_dir + "_vllm")
+    merged_files = {k: f for f in src.glob("*.safetensors") for k in _shard_keys(f)}
+    release_keys = {k for f in release.glob("*.safetensors") for k in _shard_keys(f)}
+    if unknown := sorted(k for k in merged_files if k not in release_keys):
+        raise RuntimeError(f"merged tensors absent from the release, which vLLM would not load: {unknown[:5]}")
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.mkdir(parents=True)
+    handles = {f: safe_open(f, "pt") for f in set(merged_files.values())}
+    for f in release.iterdir():
+        if f.suffix == ".safetensors":
+            tensors = load_file(f)
+            for k, t in tensors.items():
+                if k in merged_files and ".mlp.experts." not in k:
+                    tensors[k] = handles[merged_files[k]].get_tensor(k).to(t.dtype)
+            save_file(tensors, dst / f.name, metadata={"format": "pt"})
+        elif f.is_file():
+            shutil.copy2(f, dst / f.name)
+    return str(dst)
 
 
 @app.function(**_GPU_FN, timeout=8 * 3600)
@@ -480,6 +609,7 @@ def train_and_merge(kind: str, updates: dict[str, Any], merged_dir: str) -> str:
     adapter = ckpts[-1] if ckpts else out_dir
     _run(["python", "scripts/after_training/merge_peft_adapters.py",
           "--adapter_dir", str(adapter), "--output_dir", merged_dir])
+    _export_for_vllm(merged_dir)
     volume.commit()
     return merged_dir
 
