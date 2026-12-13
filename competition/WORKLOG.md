@@ -134,6 +134,9 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - Round 1: 128 episodes, mean 0.224 at T=0.8, 2 self-submitted; 32 first-move + 122 answer groups, 147/149 train groups kept; 74 steps, 1,603 s on one H200.
 - Round 1 eval (same 60 boxes, greedy): **0.215 ± 0.016**, paired vs base +0.013 ± 0.016 (29 wins, 24 losses): within noise. Center 0.229 → 0.290, port type 0.347 → 0.328, port param 0.058 → 0.069, shots 7.7 → 6.8, 0 self-submitted.
 - Round 2 (from round 1's checkpoint, fresh boxes): 128 episodes, mean 0.229 at T=0.8; 147/148 train groups kept; 1,643 s. Eval **0.195 ± 0.015**, paired vs base −0.007 ± 0.017: within noise. Center 0.190, port type 0.336, port param 0.075, shots 7.0, 0 self-submitted.
+- Round 3: 128 episodes, mean 0.230 at T=0.8; 143/147 train groups kept; 1,575 s. Eval **0.190 ± 0.016**, paired vs base −0.012 ± 0.016. Center 0.190, port type 0.350, port param 0.051, shots 7.6, 0 self-submitted.
+- Verdict on `grpo1`: no round differs from base beyond noise (paired +0.013, −0.007, −0.012, each ±0.016); none learned to submit unprompted. Checkpoints stay in the volume (`runs/optics/grpo1/round<r>/ckpt_merged{,_vllm}`).
+- `grpo2` (launched 2026-12-13 ~05:40 UTC): answer-weighted single round from base, 64 boxes × 2 episodes, 8 sampled answers per history, 2 epochs (`--overrides '{"num_train_epochs": 2.0}'`).
 - Round 1 group signal: first-move groups mean reward spread 0.200 (sd 0.080), answer groups 0.166 (sd 0.066). The groups carry signal; ~600 rows and one epoch per round have not moved the greedy eval beyond its ±0.016 noise.
 
 ## 3. Environment & Infrastructure Notes
