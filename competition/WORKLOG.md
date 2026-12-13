@@ -136,7 +136,8 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - Round 2 (from round 1's checkpoint, fresh boxes): 128 episodes, mean 0.229 at T=0.8; 147/148 train groups kept; 1,643 s. Eval **0.195 ± 0.015**, paired vs base −0.007 ± 0.017: within noise. Center 0.190, port type 0.336, port param 0.075, shots 7.0, 0 self-submitted.
 - Round 3: 128 episodes, mean 0.230 at T=0.8; 143/147 train groups kept; 1,575 s. Eval **0.190 ± 0.016**, paired vs base −0.012 ± 0.016. Center 0.190, port type 0.350, port param 0.051, shots 7.6, 0 self-submitted.
 - Verdict on `grpo1`: no round differs from base beyond noise (paired +0.013, −0.007, −0.012, each ±0.016); none learned to submit unprompted. Checkpoints stay in the volume (`runs/optics/grpo1/round<r>/ckpt_merged{,_vllm}`).
-- `grpo2` (launched 2026-12-13 ~05:40 UTC): answer-weighted single round from base, 64 boxes × 2 episodes, 8 sampled answers per history, 2 epochs (`--overrides '{"num_train_epochs": 2.0}'`).
+- `grpo2` (app `ap-70n6MZxpcKJ1JOSpdc1eEx`, launched 2026-12-13 ~05:40 UTC): answer-weighted single round from base, 64 boxes × 2 episodes, 8 sampled answers per history, 2 epochs (`--overrides '{"num_train_epochs": 2.0}'`).
+- `grpo2` result: 128 episodes, mean 0.205 at T=0.8; 180 informative groups, 174/176 train groups kept; 2 epochs, 6,193 s on one H200. Eval **0.230 ± 0.017**, paired vs base +0.028 ± 0.018 (34 wins, 20 losses): best run so far, still under 2 standard errors. Center 0.235, port type 0.372, port param 0.102 (base 0.058), shots 6.3, 0 self-submitted, 0 errors. Checkpoint `runs/optics/grpo2/round1/ckpt_merged{,_vllm}`.
 - Round 1 group signal: first-move groups mean reward spread 0.200 (sd 0.080), answer groups 0.166 (sd 0.066). The groups carry signal; ~600 rows and one epoch per round have not moved the greedy eval beyond its ±0.016 noise.
 
 ## 3. Environment & Infrastructure Notes
