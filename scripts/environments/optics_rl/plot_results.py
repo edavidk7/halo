@@ -43,6 +43,7 @@ def summarize(rows: dict[str, dict], base: dict[str, dict] | None) -> dict:
         out[key] = _mean_se([r["scores"][key] for r in vals])
     out["self_submit"] = sum(bool(r["submitted"]) and not r["forced_submit"] for r in vals) / len(vals)
     out["shots"] = statistics.mean(r["shots_used"] for r in vals)
+    out["budget_used"] = statistics.mean(r["shots_used"] / r["max_experiments"] for r in vals)
     out["by_difficulty"] = {
         d: _mean_se([r["scores"]["total"] for r in vals if r["difficulty"] == d]) for d in DIFFICULTIES
     }
@@ -89,7 +90,7 @@ def plot(summaries: dict[str, dict[str, dict]], eval_set: str, out_dir: pathlib.
     s = summaries[eval_set]
     paths = []
 
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4), gridspec_kw={"width_ratios": [3, 2]})
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4), gridspec_kw={"width_ratios": [3, 1.6, 1.6]})
     groups = ["total", *SUB_SCORES]
     _grouped_bars(
         axes[0],
@@ -101,14 +102,18 @@ def plot(summaries: dict[str, dict[str, dict]], eval_set: str, out_dir: pathlib.
     axes[0].set_ylabel("Mean score (± 1 SE)", color=TEXT_INK)
     axes[0].set_title(f"Scores on {eval_set}", color=TEXT_INK, fontsize=11, loc="left")
     axes[0].legend(frameon=False, fontsize=8, loc="upper right")
-    rates = [s[m]["self_submit"] * 100 for m in models]
-    bars = axes[1].bar(range(len(models)), rates, 0.6, color=SERIES_COLORS[: len(models)], edgecolor="white")
-    for bar, rate in zip(bars, rates, strict=True):
-        axes[1].text(bar.get_x() + bar.get_width() / 2, rate + 1, f"{rate:.0f}%", ha="center", fontsize=8, color=TEXT_INK)
-    axes[1].set_xticks(range(len(models)), models, rotation=20, ha="right")
-    axes[1].set_ylabel("Episodes ended by the model's own submit (%)", color=TEXT_INK, fontsize=9)
-    axes[1].set_title("Self-submission", color=TEXT_INK, fontsize=11, loc="left")
-    _style(axes[1])
+    for ax, key, title in (
+        (axes[1], "self_submit", "Episodes the model submits itself (%)"),
+        (axes[2], "budget_used", "Experiment budget used (%)"),
+    ):
+        rates = [s[m][key] * 100 for m in models]
+        bars = ax.bar(range(len(models)), rates, 0.6, color=SERIES_COLORS[: len(models)], edgecolor="white")
+        for bar, rate in zip(bars, rates, strict=True):
+            ax.text(bar.get_x() + bar.get_width() / 2, rate + 1, f"{rate:.0f}%", ha="center", fontsize=8, color=TEXT_INK)
+        ax.set_xticks(range(len(models)), models, rotation=20, ha="right")
+        ax.set_ylim(0, 105)
+        ax.set_title(title, color=TEXT_INK, fontsize=10, loc="left")
+        _style(ax)
     fig.tight_layout()
     path = out_dir / f"{eval_set}_scores.png"
     fig.savefig(path, dpi=150)
@@ -135,7 +140,7 @@ def plot(summaries: dict[str, dict[str, dict]], eval_set: str, out_dir: pathlib.
 
 
 def markdown_table(summary: dict[str, dict]) -> str:
-    head = "| Model | n | Total ± SE | Δ vs base (paired) ± SE | W/L | Center | Type | Params | Self-submit | Shots |\n"
+    head = "| Model | n | Total ± SE | Δ vs base (paired) ± SE | W/L | Center | Type | Params | Self-submit | Budget used |\n"
     head += "|---|---|---|---|---|---|---|---|---|---|\n"
     lines = []
     for model, s in summary.items():
@@ -146,7 +151,7 @@ def markdown_table(summary: dict[str, dict]) -> str:
         lines.append(
             f"| {model} | {s['n']} | {s['total'][0]:.3f} ± {s['total'][1]:.3f} | {delta} | {wl} | "
             f"{s['center'][0]:.3f} | {s['port_type'][0]:.3f} | {s['port_param'][0]:.3f} | "
-            f"{s['self_submit']:.0%} | {s['shots']:.1f} |"
+            f"{s['self_submit']:.0%} | {s['budget_used']:.0%} |"
         )
     return head + "\n".join(lines) + "\n"
 
