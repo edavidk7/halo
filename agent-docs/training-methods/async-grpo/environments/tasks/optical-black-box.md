@@ -39,3 +39,14 @@ The system prompt lives in `optics/prompts.py`, which imports no torch, so scrip
 - an episode that ends without a submission gets one last turn prefilled into its JSON answer (`forced_submit` on the record), so every episode is graded on the model's own conclusion.
 
 `scripts/environments/modal_optics_grpo.py --mode eval` runs it on one Modal H200 against vLLM with the `inkling` tool-call and reasoning parsers.
+
+## Offline GRPO groups
+
+`scripts/environments/collect_optics_grpo.py` plays train-split boxes through `benchmark_optics.run_episode`, the eval's harness, and writes Offline GRPO groups ([Offline GRPO → Dataset](../../../grpo/offline.md#dataset)). Offline GRPO trains every token of a completion, so each completion is one reply and no simulator output enters the loss:
+
+- `first_move`: a box's opening prompt, with the first reply of each of its `--group_size` episodes (reasoning and tool calls included), each rewarded with its episode's grade.
+- `answer`: one episode's history up to the forced-answer turn, with `--answer_samples` diagnoses sampled from the prefilled answer, each rewarded with its own grade.
+
+Each row carries `tools` (a JSON string) and `reasoning_effort`, read through `tools_field` and `reasoning_effort_field`, so the template renders the prompt the server rendered. A completion whose prompt and reply pass `--max_row_tokens` (default 12,000, one H200's budget for Mini) is dropped.
+
+`scripts/environments/modal_optics_grpo.py --mode train` runs rounds of collection, Offline GRPO from `examples/grpo/offline/inkling2/inkling2-mini-optics-lora.yaml` (attention LoRA r16), merge, a release-layout export vLLM loads, and eval. Each round draws fresh train boxes, stages run one H200 at a time, and a rerun skips every finished stage.
