@@ -128,6 +128,12 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - Training targets: submit unprompted, choose discriminating shots, read parameters. Report a trained model against both 0.202 and the 0.149 floor.
 - Docs: `agent-docs/training-methods/async-grpo/environments/tasks/optical-black-box.md` (environment, reward, data splits, benchmark), registry and runtime rows in the environments README, ownership row in `skills/docs/docs-ownership.md`.
 
+### Optical black-box iterated Offline GRPO `grpo1` (launched 2026-12-12 ~23:20 UTC, `fbbd71cf`)
+- `scripts/environments/collect_optics_grpo.py` + `scripts/environments/modal_optics_grpo.py --mode train --run-name grpo1 --rounds 3 --n-boxes 32 --group-size 4 --answer-samples 4`; config `examples/grpo/offline/inkling2/inkling2-mini-optics-lora.yaml` (attention LoRA r16, lr 5e-5, kl_beta 0.05, 1 epoch, grad-acc 8). One H200 at a time; outputs `runs/optics/grpo1/round<r>/`.
+- Groups: `first_move` (box opening prompt, first reply of 4 episodes at T=0.8, episode grade) and `answer` (one episode's history to the forced-answer turn, 4 sampled diagnoses, each graded). Render check (`--mode check-render`) confirmed tools, `reasoning_effort` medium (`Thinking effort level: 0.7`), native tool calls and the prefilled answer opening render as vLLM served them.
+- Round 1: 128 episodes, mean 0.224 at T=0.8, 2 self-submitted; 32 first-move + 122 answer groups, 147/149 train groups kept; 74 steps, 1,603 s on one H200.
+- Round 1 eval (same 60 boxes, greedy): **0.215 ± 0.016**, paired vs base +0.013 ± 0.016 (29 wins, 24 losses): within noise. Center 0.229 → 0.290, port type 0.347 → 0.328, port param 0.058 → 0.069, shots 7.7 → 6.8, 0 self-submitted.
+
 ## 3. Environment & Infrastructure Notes
 
 - **`rci4` (`/mnt/personal/korcadav/`)**:
@@ -146,7 +152,7 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 
 ### A. Optical Black-Box (`optical_black_box`) — current focus
 1. **Base eval**: done, 0.202 ± 0.016 (all-empty floor 0.149), `runs/optics/base-eval60-v2`.
-2. **Offline training loop for Mini** (Halo refuses live environmental GRPO on Mini): rollout collector over the environment + vLLM, Offline GRPO rows (prompt sizes measured first), train → merge → export → eval, as for lens-env. Consider rejection-sampling SFT on all turns of the best episodes, since GRPO groups only cover early turns.
+2. **Offline training loop for Mini**: built and running (`grpo1`, see above). Round 1 is within noise of base; rounds 2–3 running. Next levers if flat: more answer samples per history (dense signal on parameter reading), rejection-sampling SFT on the best episodes' turns.
 3. **Remaining fixes**: the tool schemas are still written twice (environment and benchmark); the benchmark adds a wall-clock line to the user prompt that training would not see; no lifecycle tests (`build_environment` → reset → `fire_laser` → budget → submit → grade); no `context_fields`/difficulty slices config; `fire_laser` does not enforce its documented ±12 mm / ±45° ranges; an all-empty hypothesis scores ~0.2 on easy boxes from correctly empty ports; `is_solvable_box` checks reachability, not identifiability; Dan's scripts stub `halo` only when torch is missing.
 4. **Gates in the image**: `ruff`, `pytest -m cpu tests/cpu/conventions tests/cpu/environments`; document `optical_black_box` in `agent-docs/training-methods/async-grpo/environments/README.md` and `skills/docs/docs-ownership.md`.
 5. **One-command eval + HF repos** for the trained model and data (private under `dave7k` until the participant says otherwise).
