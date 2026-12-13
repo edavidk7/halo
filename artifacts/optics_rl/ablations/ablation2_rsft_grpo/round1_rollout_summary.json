@@ -1,0 +1,47 @@
+{
+  "round": 1,
+  "model": "policy",
+  "n_boxes": 18,
+  "n_anchors": 18,
+  "anchor_mean_score": 0.2506,
+  "anchor_mean_reward": 0.0929,
+  "anchor_self_submit_rate": 0.0556,
+  "n_forks": 256,
+  "fork_mean_score": 0.1879,
+  "fork_mean_reward": 0.0567,
+  "fork_self_submit_rate": 0.1289,
+  "fork_first_turn_has_action_rate": 0.7227,
+  "empty_no_action_kept": 52,
+  "candidate_groups": 64,
+  "kept_groups": 61,
+  "total_training_completions": 235,
+  "drop_reasons": {
+    "completion_too_long": 9,
+    "group_no_valid_action_completions": 3
+  },
+  "sampling_config": {
+    "temperature": 0.8,
+    "thinking_budget": 4096,
+    "reasoning_effort": null,
+    "reward_mode": "shaped",
+    "penalize_empty_turns": true,
+    "empty_turn_penalty": -0.25,
+    "max_tokens": 8192,
+    "max_turns": 24,
+    "group_size": 4,
+    "fork_turns": 4,
+    "episode_timeout_s": 3600.0,
+    "per_turn_timeout_s": 900.0,
+    "max_prompt_length": 9800,
+    "max_completion_length": 6000,
+    "max_total_length": 15360
+  },
+  "token_stats": {
+    "prompt_tokens_max": 9670,
+    "prompt_tokens_mean": 4343.8,
+    "completion_tokens_max": 5787,
+    "completion_tokens_mean": 2423.4
+  },
+  "elapsed_s": 3411.6,
+  "offline_grpo_jsonl": "/mnt/halo/runs/ablation2_rsft_grpo/round1/data/offline_grpo.jsonl"
+}
