@@ -40,6 +40,8 @@ The system prompt lives in `optics/prompts.py`, which imports no torch, so scrip
 
 `scripts/environments/modal_optics_grpo.py --mode eval` runs it on one Modal H200 against vLLM with the `inkling` tool-call and reasoning parsers.
 
+`scripts/environments/eval_optics.py` is the one-command eval of an Inkling 2 model: inside the vLLM Inkling 2 image it serves the model with those parsers, plays the first 60 eval-split boxes (box seed 0) once per `--seeds` value at temperature 0.6 and medium effort, and writes each pass's `results.jsonl` and `eval_report.json` and a `summary.json`. `bash scripts/environments/eval_optics.sh <model> <output_dir> <seed>...` runs it in that image with Docker, and `modal_optics_grpo.py --mode eval-seeds` on Modal at seeds 0, 1 and 2. `benchmark_optics.py --seed` sends the seed with every request.
+
 ## Offline GRPO groups
 
 `scripts/environments/collect_optics_grpo.py` plays train-split boxes through `benchmark_optics.run_episode`, the eval's harness, and writes Offline GRPO groups ([Offline GRPO → Dataset](../../../grpo/offline.md#dataset)). Offline GRPO trains every token of a completion, so each completion is one reply and no simulator output enters the loss:

@@ -217,7 +217,7 @@ changes.
 | `halo/environments/episodes/episode_scoring.py` | `agent-docs/training-methods/grpo/rewards/README.md`, `agent-docs/training-methods/async-grpo/environments/custom.md` |
 | `halo/environments/protocols/` | `agent-docs/training-methods/async-grpo/environments/protocols/{native-tool-use,react,mcp}.md` |
 | `halo/environments/tasks/coding/`, `halo/environments/tasks/qa.py` | `agent-docs/training-methods/async-grpo/environments/tasks/{swe,qa-benchmarks}.md`, `agent-docs/training-methods/async-grpo/environments/tasks/code-contests/*.md` |
-| `halo/environments/tasks/optics/`, `scripts/environments/{benchmark_optics,generate_optics_dataset,collect_optics_grpo,modal_optics_grpo}.py`, `examples/grpo/offline/inkling2/inkling2-mini-optics-lora.yaml` | `agent-docs/training-methods/async-grpo/environments/tasks/optical-black-box.md` |
+| `halo/environments/tasks/optics/`, `scripts/environments/{benchmark_optics,generate_optics_dataset,collect_optics_grpo,modal_optics_grpo,eval_optics}.py`, `scripts/environments/eval_optics.sh`, `examples/grpo/offline/inkling2/inkling2-mini-optics-lora.yaml` | `agent-docs/training-methods/async-grpo/environments/tasks/optical-black-box.md` |
 | `halo/environments/sandbox/` | `agent-docs/training-methods/async-grpo/environments/sandbox.md` |
 | `halo/environments/tools/` | `agent-docs/training-methods/async-grpo/environments/protocols/native-tool-use.md`, `agent-docs/training-methods/async-grpo/environments/tasks/swe.md` |
 | `halo/environments/rollouts/engine_wire.py`, `halo/environments/episodes/candidate_logprobs.py` | `agent-docs/infrastructure/rollout-servers.md`, `agent-docs/training-methods/async-grpo/{episodes,reasoning}.md` |

@@ -282,6 +282,7 @@ def _call_openai(
     tool_choice: dict[str, Any] | None = None,
     reasoning_effort: str | None = None,
     continue_final_message: bool = False,
+    seed: int | None = None,
 ) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
     url = base_url.rstrip("/") + "/chat/completions"
     tools = [{"type": "function", "function": t} for t in _TOOLS_CANONICAL]
@@ -299,6 +300,8 @@ def _call_openai(
         payload["thinking_token_budget"] = thinking_budget  # vLLM: enforced by the server's reasoning parser
     if tool_choice is not None:
         payload["tool_choice"] = tool_choice
+    if seed is not None:
+        payload["seed"] = seed
     if reasoning_effort is not None:
         # Chat-template variable (Inkling 2 defaults to 0.9, which runs past any practical reply budget).
         payload["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort}
@@ -376,6 +379,7 @@ def run_episode(
     episode_timeout_s: float = 120.0,
     per_turn_timeout_s: float = 45.0,
     record_messages: bool = False,
+    seed: int | None = None,
 ) -> dict[str, Any]:
     """Play one box and grade the model's answer. ``record_messages`` (openai provider) keeps each turn's raw reply,
     reasoning included, and the conversation as the model last saw it, for building training groups."""
@@ -428,7 +432,7 @@ def run_episode(
             elif provider == "openai":
                 text, calls, meta = _call_openai(
                     model, api_key, base_url, openai_messages, temperature, max_tokens, timeout=turn_timeout,
-                    thinking_budget=thinking_budget, reasoning_effort=thinking_level,
+                    thinking_budget=thinking_budget, reasoning_effort=thinking_level, seed=seed,
                 )
                 openai_messages.append(_history_message(meta["raw_message"]))
             else:
@@ -517,7 +521,7 @@ def run_episode(
         try:
             text, _, meta = _call_openai(
                 model, api_key, base_url, openai_messages, temperature, _FORCED_SUBMIT_MAX_TOKENS,
-                timeout=per_turn_timeout_s, continue_final_message=True,
+                timeout=per_turn_timeout_s, continue_final_message=True, seed=seed,
             )
         except Exception as e:
             error_msg = f"forced submit failed: {e}"
@@ -618,6 +622,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=None, help="Evaluate only the first N rows")
     parser.add_argument("--concurrency", type=int, default=4, help="Parallel episodes")
     parser.add_argument("--temperature", type=float, default=0.2)
+    parser.add_argument("--seed", type=int, default=None, help="Sampling seed sent with every openai-provider request")
     parser.add_argument("--max_tokens", type=int, default=4096)
     parser.add_argument("--max_turns", type=int, default=24)
     parser.add_argument("--thinking_budget", type=int, default=None, help="Thinking token budget (Gemini 2.5 / Claude)")
@@ -658,6 +663,7 @@ def main() -> None:
                 args.thinking_level,
                 args.episode_timeout_s,
                 args.per_turn_timeout_s,
+                seed=args.seed,
             )
             for row in rows
         ]

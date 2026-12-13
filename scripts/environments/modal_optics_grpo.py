@@ -3,6 +3,9 @@
     # Score a model (Hub ID or a vLLM-ready volume path) on the eval split:
     MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run scripts/environments/modal_optics_grpo.py --mode eval \\
         --out-name base-eval60
+    # The submission's eval (eval_optics.py, sampled at three seeds) on a model:
+    MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run scripts/environments/modal_optics_grpo.py --mode eval-seeds \
+        --model /mnt/halo/runs/optics/grpo2/round2/ckpt_merged --out-name grpo2r2-seeds
     # Train: per round, collect groups on fresh train-split boxes, run Halo Offline GRPO, merge, export, eval:
     MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run --detach scripts/environments/modal_optics_grpo.py --mode train \\
         --run-name grpo1 --rounds 3
@@ -13,17 +16,17 @@ Each stage writes under runs/optics/<run-name>/round<r>/ in the volume, and a re
 import json
 import shutil
 import subprocess
-import time
-import urllib.request
-from collections.abc import Iterator
-from contextlib import contextmanager
+import sys
 from pathlib import Path
 from typing import Any
 
 import modal
 
-BASE_MODEL = "thinkingmachines/Inkling-2-Mini"
 REPO = Path(__file__).resolve().parents[2] if modal.is_local() else Path("/workspace")
+sys.path.insert(0, str(REPO / "scripts" / "environments"))
+from eval_optics import build_boxes, evaluate_served, run_optics_script, serve_vllm  # noqa: E402
+
+BASE_MODEL = "thinkingmachines/Inkling-2-Mini"
 RUNS = Path("/mnt/halo/runs/optics")
 GRPO_TEMPLATE = "examples/grpo/offline/inkling2/inkling2-mini-optics-lora.yaml"
 volume = modal.Volume.from_name("halo-lensenv-runs", version=2)
@@ -44,111 +47,39 @@ halo_image = (
         "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
     })
     .add_local_file(REPO / GRPO_TEMPLATE, f"/workspace/{GRPO_TEMPLATE}")
+    .add_local_file(REPO / "scripts" / "environments" / "eval_optics.py", "/workspace/scripts/environments/eval_optics.py")
 )
 app = modal.App("optics-grpo")
-
-# The vLLM image lacks Halo's training stack, so the optics package is imported without halo/__init__.py.
-STUB = """
-import sys, types, runpy
-for name, rel in (("halo", "halo"), ("halo.environments", "halo/environments"), ("halo.environments.tasks", "halo/environments/tasks")):
-    m = types.ModuleType(name); m.__path__ = ["/workspace/" + rel]; sys.modules[name] = m
-"""
-
-
-def _run_script(script: str, args: list[str], log: Path | None = None) -> None:
-    code = STUB + f"sys.argv = ['{script}'] + {args!r}\nrunpy.run_path('/workspace/scripts/environments/{script}', " \
-                  "run_name='__main__')"
-    print(f"$ {script} {' '.join(args)}", flush=True)
-    if log is None:
-        subprocess.run(["python", "-c", code], check=True)
-        return
-    with log.open("w") as fh:
-        proc = subprocess.Popen(["python", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        for line in proc.stdout:  # type: ignore[union-attr]
-            print(line, end="", flush=True)
-            fh.write(line)
-            fh.flush()
-    if proc.wait() != 0:
-        raise RuntimeError(f"{script} exited with {proc.returncode}; see {log}")
-
 
 def _served_path(model: str) -> str:
     """vLLM loads the release or a merged checkpoint's release-layout export."""
     return model if model == BASE_MODEL else model + "_vllm"
 
 
-@contextmanager
-def _vllm(model: str, log: Path) -> Iterator[str]:
-    with log.open("w") as fh:
-        server = subprocess.Popen(
-            ["vllm", "serve", _served_path(model), "--port", "8000", "--served-model-name", "policy",
-             "--max-model-len", "65536", "--gpu-memory-utilization", "0.85", "--moe-backend", "triton",
-             "--enable-prefix-caching", "--quantization", "inkling2", "--enable-auto-tool-choice",
-             "--tool-call-parser", "inkling", "--reasoning-parser", "inkling"],
-            stdout=fh, stderr=subprocess.STDOUT)
-        try:
-            for _ in range(360):
-                if server.poll() is not None:
-                    raise RuntimeError("vllm exited: " + log.read_text()[-3000:])
-                try:
-                    urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5)
-                    break
-                except Exception:  # noqa: BLE001 - not listening yet
-                    time.sleep(5)
-            else:
-                raise RuntimeError("vllm not healthy after 30 min")
-            yield "http://127.0.0.1:8000/v1"
-        finally:
-            server.terminate()
-            server.wait(timeout=120)
-
-
-def _boxes(out: Path, split: str, n: int, seed: int) -> Path:
-    path = out / f"{split}_boxes.jsonl"
-    if not path.exists():
-        _run_script("generate_optics_dataset.py", ["--num_examples", str(n), "--seed", str(seed), "--split", split,
-                                                   "--output", str(path)])
-    return path
-
-
-def _eval_report(results: Path) -> dict[str, Any]:
-    rows = [json.loads(line) for line in results.read_text().splitlines() if line.strip()]
-    totals = [r["scores"]["total"] for r in rows]
-    mean = sum(totals) / len(totals)
-    var = sum((t - mean) ** 2 for t in totals) / max(1, len(totals) - 1)
-    report: dict[str, Any] = {"n": len(rows), "mean": round(mean, 4), "stderr": round((var / len(totals)) ** 0.5, 4),
-                              "self_submitted": sum(bool(r["submitted"]) and not r.get("forced_submit") for r in rows)}
-    for key in ("center", "port_type", "port_param"):
-        report[key] = round(sum(r["scores"][key] for r in rows) / len(rows), 4)
-    for diff in ("easy", "medium", "hard"):
-        sub = [r["scores"]["total"] for r in rows if r["difficulty"] == diff]
-        if sub:
-            report[diff] = round(sum(sub) / len(sub), 4)
-    report["by_id"] = {r["id"]: r["scores"]["total"] for r in rows}
-    return report
-
-
 _VLLM_FN = {"image": vllm_image, "gpu": "H200", "cpu": 16, "memory": 65536, "volumes": {"/mnt/halo": volume}}
 
 
 @app.function(**_VLLM_FN, timeout=4 * 3600)
-def evaluate(model: str, out_dir: str, n: int = 60, max_tokens: int = 8192, concurrency: int = 16,
-             effort: str = "medium") -> dict[str, Any]:
-    """Greedy eval on the first ``n`` eval-split boxes through benchmark_optics; writes eval_report.json."""
+def evaluate(model: str, out_dir: str, n: int = 60) -> dict[str, Any]:
+    """Greedy eval on the first ``n`` eval-split boxes; writes eval_report.json."""
     volume.reload()
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    boxes = _boxes(out, "eval", n, 0)
-    with _vllm(model, out / "vllm.log") as url:
-        _run_script("benchmark_optics.py", [
-            "--dataset", str(boxes), "--provider", "openai", "--base_url", url, "--model", "policy",
-            "--output", str(out / "results.jsonl"), "--concurrency", str(concurrency), "--temperature", "0",
-            "--max_tokens", str(max_tokens), "--max_turns", "24", "--episode_timeout_s", "3600",
-            "--per_turn_timeout_s", "900", "--thinking_level", effort], log=out / "benchmark.log")
-    report = {"model": model, **_eval_report(out / "results.jsonl")}
-    (out / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
+    boxes = build_boxes(out, "eval", n, 0)
+    with serve_vllm(_served_path(model), out / "vllm.log") as url:
+        report = {"model": model, **evaluate_served(url, boxes, out, 0.0, None, 8192, 16, "medium")}
     volume.commit()
     return report
+
+
+@app.function(**_VLLM_FN, timeout=8 * 3600)
+def evaluate_seeds(model: str, out_dir: str, seeds: list[int]) -> dict[str, Any]:
+    """The submission's eval command (eval_optics.py) on ``model``, one sampled pass per seed."""
+    volume.reload()
+    subprocess.run([sys.executable, "/workspace/scripts/environments/eval_optics.py", "--model", _served_path(model),
+                    "--output_dir", out_dir, "--seeds", *map(str, seeds)], check=True)
+    volume.commit()
+    return json.loads((Path(out_dir) / "summary.json").read_text())
 
 
 @app.function(**_VLLM_FN, timeout=8 * 3600)
@@ -158,9 +89,9 @@ def collect(model: str, out_dir: str, n_boxes: int, box_seed: int, group_size: i
     volume.reload()
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    boxes = _boxes(out, "train", n_boxes, box_seed)
-    with _vllm(model, out / "vllm.log") as url:
-        _run_script("collect_optics_grpo.py", [
+    boxes = build_boxes(out, "train", n_boxes, box_seed)
+    with serve_vllm(_served_path(model), out / "vllm.log") as url:
+        run_optics_script("collect_optics_grpo.py", [
             "--dataset", str(boxes), "--base_url", url, "--output_dir", str(out), "--group_size", str(group_size),
             "--answer_samples", str(answer_samples), "--temperature", str(temperature),
             "--concurrency", str(concurrency)], log=out / "collect.log")
@@ -239,8 +170,6 @@ def train(model: str, dataset: str, round_dir: str, overrides: dict[str, Any]) -
 @app.function(image=halo_image, volumes={"/mnt/halo": volume}, cpu=4, memory=16384, timeout=1800)
 def check_render(dataset: str, n: int = 2) -> str:
     """Render the first ``n`` groups through offline GRPO's own row renderer and show where prompt and replies meet."""
-    import sys  # noqa: PLC0415
-
     from datasets import load_dataset  # noqa: PLC0415 - container-only dependency
     from transformers import AutoTokenizer  # noqa: PLC0415
 
@@ -260,6 +189,25 @@ def check_render(dataset: str, n: int = 2) -> str:
                        f"--- prompt head ---\n{prompt[:1500]}\n--- prompt tail ---\n{prompt[-1500:]}\n"
                        f"--- completion 0 ---\n{rendered['completions'][0][:2500]}\n--- end ---")
     return "\n".join(out)
+
+
+@app.function(image=halo_image, volumes={"/mnt/halo": volume}, cpu=8, memory=32768, timeout=6 * 3600,
+              secrets=[modal.Secret.from_name("hf-dave7k")])
+def publish(repo_id: str, repo_type: str, files: dict[str, str], card: str) -> str:
+    """Upload volume ``files`` (repo path -> volume path, file or folder) and ``card`` to a private Hub repo."""
+    from huggingface_hub import HfApi  # noqa: PLC0415 - container-only dependency
+
+    volume.reload()
+    api = HfApi()
+    api.create_repo(repo_id, repo_type=repo_type, private=True, exist_ok=True)
+    for dest, src in files.items():
+        if Path(src).is_dir():
+            api.upload_folder(repo_id=repo_id, repo_type=repo_type, folder_path=src, path_in_repo=dest,
+                              ignore_patterns=["README.md"])
+        else:
+            api.upload_file(repo_id=repo_id, repo_type=repo_type, path_or_fileobj=src, path_in_repo=dest)
+    api.upload_file(repo_id=repo_id, repo_type=repo_type, path_or_fileobj=card.encode(), path_in_repo="README.md")
+    return f"https://huggingface.co/{'datasets/' if repo_type == 'dataset' else ''}{repo_id}"
 
 
 @app.function(image=halo_image, volumes={"/mnt/halo": volume}, cpu=2, memory=8192, timeout=24 * 3600)
@@ -302,13 +250,18 @@ def orchestrate(run_name: str, rounds: int, n_boxes: int, group_size: int, answe
 @app.local_entrypoint()
 def main(mode: str = "eval", model: str = BASE_MODEL, out_name: str = "base-eval60", n_eval: int = 60,
          run_name: str = "grpo1", rounds: int = 3, n_boxes: int = 32, group_size: int = 4, answer_samples: int = 4,
-         temperature: float = 0.8, concurrency: int = 32, dataset: str = "", overrides: str = "{}") -> None:
+         temperature: float = 0.8, concurrency: int = 32, dataset: str = "", overrides: str = "{}",
+         repo_id: str = "", repo_type: str = "model", files: str = "{}", card: str = "") -> None:
     if mode == "eval":
         res: Any = evaluate.remote(model, str(RUNS / out_name), n_eval)
         res = {k: v for k, v in res.items() if k != "by_id"}
+    elif mode == "eval-seeds":
+        res = evaluate_seeds.remote(model, str(RUNS / out_name), [0, 1, 2])
     elif mode == "collect":
         res = collect.remote(model, str(RUNS / run_name / "round1"), n_boxes, 1000, group_size, answer_samples,
                              temperature, concurrency)
+    elif mode == "publish":
+        res = publish.remote(repo_id, repo_type, json.loads(files), Path(card).read_text())
     elif mode == "check-render":
         print(check_render.remote(dataset))
         return
@@ -316,5 +269,5 @@ def main(mode: str = "eval", model: str = BASE_MODEL, out_name: str = "base-eval
         res = orchestrate.remote(run_name, rounds, n_boxes, group_size, answer_samples, temperature, concurrency,
                                  n_eval, model, json.loads(overrides))
     else:
-        raise ValueError(f"unknown mode {mode!r}; use eval, collect, check-render or train")
+        raise ValueError(f"unknown mode {mode!r}; use eval, eval-seeds, publish, collect, check-render or train")
     print(json.dumps(res, indent=2))
