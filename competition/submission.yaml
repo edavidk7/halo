@@ -28,18 +28,18 @@ track: "ft-inkling"
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: []
+partner_tracks: ["modal"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "SFT warm-start plus offline GRPO teaches Inkling-2-Mini to run a simulated optical black-box experiment"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "An RL environment modeled on the EuPhO 2023 optical black box: the model fires a laser into a sealed 3D cube, reads intensities, peak positions and polarization at six ports, and submits the cube's contents, graded against the simulator's ground truth. The base model ends most episodes by spending a whole turn's 4,096-token thinking budget without acting. A LoRA SFT on 66 turns of the base model's own good episodes, followed by one round of Halo's Offline GRPO on 18 train boxes, makes it use its experiments and submit on its own, and raises the mean score on 60 held-out boxes from 0.231 to 0.296 over three eval repeats. Code: scripts/environments/optics_rl/ and halo/environments/tasks/optics/; report: competition/optical_boxes_RL_finetune_results.md."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
 # and the submitted commit is your submission.
-base_commit: "f46dfdbb0bd1217101ed308fd449485d0602d01e"
+base_commit: "b9da225f323f6deb8153d9db6b7fc401abca8b73"
 
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
@@ -55,11 +55,11 @@ base_commit: "f46dfdbb0bd1217101ed308fd449485d0602d01e"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
+  command: "bash scripts/environments/run_inkling2_mini_optics_eval.sh"       # ONE command that reproduces your result
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 21     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -69,18 +69,24 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "mean total score on 60 held-out optical black boxes"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "score in [0, 1]"
+  baseline: 0.2306    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.2961       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: 42
+  conditions: "1x H200, vLLM halo:vllm-0.34.0rc1.dev1133 with the inkling tool and reasoning parsers; temperature 0.2, 4,096-token thinking budget per turn, 8,192 max tokens, 24 turns, 12/16/20 shots for easy/medium/hard; boxes from artifacts/optics_rl/heldout_eval_large.jsonl (20 per difficulty, seeds disjoint from training); paired gain over the three repeats +0.065 +- 0.011 (SE over 60 boxes), 46 boxes up, 14 down"    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+    - {label: "60 held-out boxes, easy (20), mean of 3 repeats", baseline: 0.3103, value: 0.3909}
+    - {label: "60 held-out boxes, medium (20), mean of 3 repeats", baseline: 0.2462, value: 0.2997}
+    - {label: "60 held-out boxes, hard (20), mean of 3 repeats", baseline: 0.1354, value: 0.1976}
+    - {label: "60 held-out boxes, share of episodes the model submits itself, mean of 3 repeats", baseline: 0.0222, value: 0.7167}
+    - {label: "18-box held-out set, 1 run", baseline: 0.2052, value: 0.3207}
+    - {label: "matched9 set, 1 run", baseline: 0.2183, value: 0.3210}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -105,13 +111,13 @@ optimization:
 finetune:
   checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
+  recipe: "scripts/environments/optics_rl/inkling2_mini_optics_offline_grpo.yaml"            # path of the Halo config you trained with
+  command: "modal run scripts/environments/optics_rl/modal_optics_rl.py --step rsft_train --run-name ablation2_rsft --sft-jsonl-path artifacts/optics_rl/ablations/ablation2_rsft_only/sft_train.jsonl --sft-epochs 2 --sft-lr 1e-4 --lora-r 32 --lora-alpha 64 --out-dir artifacts/optics_rl/ablations/ablation2_rsft_only && modal run scripts/environments/optics_rl/modal_optics_rl.py --step train_and_eval --run-name ablation2_rsft_grpo --dataset-path artifacts/optics_rl/train_boxes_extra.jsonl --box-start 54 --box-end 72 --rounds 1 --init-model-path /mnt/halo/runs/ablation2_rsft/sft/ckpt_sft_merged --init-vllm-path /mnt/halo/runs/ablation2_rsft/sft/ckpt_sft_merged_vllm --group-size 4 --fork-turns 4 --concurrency 24 --temperature 0.8 --learning-rate 5e-5 --kl-beta 0.01 --num-train-epochs 3 --lora-r 32 --lora-alpha 64 --reward-mode shaped --penalize-empty-turns --out-dir artifacts/optics_rl/ablations/ablation2_rsft_grpo"           # the training command you ran. Its seed goes in result.seed.
   dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  dataset_code: "scripts/environments/optics_rl/rollout_collector.py"      # path of the code that generated it
+  generated_with: ["Modal (vLLM): thinkingmachines/Inkling-2-Mini"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "bash scripts/environments/run_inkling2_mini_optics_eval.sh"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "artifacts/optics_rl/heldout_eval_large.jsonl"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -121,7 +127,7 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: ""          # which partner platforms you used, and for what
+  used: "Modal ran every GPU job on single H200s: vLLM rollout collection, Halo SFT and Offline GRPO training with LoRA merge and vLLM export, and all evals (scripts/environments/optics_rl/modal_optics_rl.py)"          # which partner platforms you used, and for what
   url: ""           # where to look at what you built, for example a demo
   video: ""
 
@@ -156,10 +162,12 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts: ["artifacts/optics_rl/", "competition/optical_boxes_RL_finetune_results.md"]       # paths with logs, traces or profiles
+agents:          # coding agents used: - {name: "Claude Code", model: "..."}
+  - {name: "Claude Code", model: "claude-opus-5-5"}
+  - {name: "Google Antigravity", model: "gemini-4-neon-medium"}
+notes: "Every number was measured with scripts/environments/benchmark_optics.py at the settings in result.conditions, served by vLLM on Modal through modal_optics_rl.py --step eval. eval_command runs the same benchmark at the same settings on a local GPU host; MODEL_ID=<finetune.checkpoint> scores the fine-tuned model. The trained model must be served from the vLLM export (non-expert tensors merged back into the release's NVFP4/MXFP8 layout), which modal_optics_rl.py writes after the merge."           # free form: anything else the judges should know
+limitations: "One training seed and one GRPO round on 18 train boxes. Part of the gain is that the model uses its experiments instead of stalling, so it should not be read as better optics reasoning per shot. The tasks come from the same simulator the model trains on; transfer to real optics or other physics is not measured. The eval samples at temperature 0.2, so a single run moves by about 0.01."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

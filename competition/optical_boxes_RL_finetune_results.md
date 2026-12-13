@@ -11,10 +11,19 @@ total is in [0, 1]. Every run uses a 4,096-token thinking budget per turn.
 ## Headline result
 
 A rejection-sampled SFT warm-start followed by one round of offline GRPO (Ablation 2) raises the mean score on 60
-held-out boxes from **0.232 to 0.312**, a paired gain of **+0.079 ± 0.024** (about 3.3 standard errors), and
-improves every difficulty. Neither step does this alone: SFT only gives +0.010 and GRPO from the base model gives
-+0.021, both inside their error. Rewarding GRPO with the score alone instead of a submission bonus (Ablation 3) gives
-+0.060 ± 0.022; the two rewards differ by 0.020 ± 0.025, so this test cannot tell them apart.
+held-out boxes from **0.231 to 0.296**, averaged over three eval repeats per side. Box by box the gain is
+**+0.065 ± 0.011**, with 46 boxes up and 14 down. It improves every difficulty. Neither step does this alone: in
+the single-run comparison below, SFT only gives +0.010 and GRPO from the base model +0.021, both inside their
+error. Rewarding GRPO with the score alone instead of a submission bonus (Ablation 3) gives +0.060 ± 0.022 in that
+comparison; the two rewards differ by 0.020 ± 0.025, so this test cannot tell them apart.
+
+| Three eval repeats | Repeat 1 | Repeat 2 | Repeat 3 | Mean |
+|---|---|---|---|---|
+| Base | 0.232 | 0.237 | 0.223 | 0.231 |
+| Ablation 2 | 0.312 | 0.286 | 0.291 | 0.296 |
+
+The comparison of all six models uses one eval run each; the base model and Ablation 2 rows are their first
+repeats.
 
 ![Scores on the 60-box held-out set](../artifacts/optics_rl/figures/heldout60_scores.png)
 

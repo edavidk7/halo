@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Turnkey Option A launcher for benchmarking thinkingmachines/Inkling-2-Mini on the 3D Optical Black-Box
-# Run on a GPU host with >=80 GB VRAM (e.g. 1x H200 / B300 / RTX 6000 Pro) and Docker + NVIDIA runtime.
+# Score a model on the 3D Optical Black-Box with the settings behind optical_boxes_RL_finetune_results.md:
+# 4,096-token thinking budget, 8,192 max tokens, 24 turns, temperature 0.2. Needs a GPU host with >=80 GB VRAM
+# (e.g. 1x H200 / B300 / RTX 6000 Pro), Docker with the NVIDIA runtime, and no token for a public model.
 #
 # Usage:
-#   bash scripts/environments/run_inkling2_mini_optics_eval.sh
-#   VLLM_CUDA_DEVICES=0,1 VLLM_TP=2 bash scripts/environments/run_inkling2_mini_optics_eval.sh
+#   bash scripts/environments/run_inkling2_mini_optics_eval.sh                                   # base model
+#   MODEL_ID=<hf-repo-of-a-vllm-export> bash scripts/environments/run_inkling2_mini_optics_eval.sh
+#   DATASET_PATH=artifacts/optics_rl/heldout_eval.jsonl bash scripts/environments/run_inkling2_mini_optics_eval.sh
 
 set -euo pipefail
 
@@ -12,10 +14,9 @@ VLLM_IMAGE="${VLLM_IMAGE:-halo:vllm-0.34.0rc1.dev1133}"
 VLLM_PORT="${VLLM_PORT:-8000}"
 VLLM_CUDA_DEVICES="${VLLM_CUDA_DEVICES:-0}"
 VLLM_TP="${VLLM_TP:-1}"
-NUM_BOXES="${NUM_BOXES:-9}"
-EPISODE_TIMEOUT_S="${EPISODE_TIMEOUT_S:-180}"
-PER_TURN_TIMEOUT_S="${PER_TURN_TIMEOUT_S:-60}"
-CONCURRENCY="${CONCURRENCY:-3}"
+MODEL_ID="${MODEL_ID:-thinkingmachines/Inkling-2-Mini}"
+DATASET_PATH="${DATASET_PATH:-artifacts/optics_rl/heldout_eval_large.jsonl}"
+CONCURRENCY="${CONCURRENCY:-30}"
 
 echo "=== 1. Preflight: GPU, RAM, and scratch volume ==="
 nvidia-smi --query-gpu=index,name,memory.total,memory.free --format=csv,noheader
@@ -32,9 +33,10 @@ fi
 echo "Using HALO_SCRATCH=${HALO_SCRATCH}"
 df -h "${HALO_SCRATCH}"
 
-MODEL_DIR="${INKLING2_MINI_DIR:-${HALO_SCRATCH}/models/Inkling-2-Mini}"
-DATASET_PATH="${HALO_SCRATCH}/optics_benchmark_30.jsonl"
-OUTPUT_PATH="${HALO_SCRATCH}/bench_inkling2_mini.jsonl"
+MODEL_DIR="${MODEL_DIR:-${HALO_SCRATCH}/models/${MODEL_ID//\//--}}"
+OUTPUT_PATH="${OUTPUT_PATH:-${HALO_SCRATCH}/optics_eval_${MODEL_ID//\//--}_$(basename "${DATASET_PATH}")}"
+ENV_FILE_ARGS=()
+if [[ -f .env ]]; then ENV_FILE_ARGS=(--env-file .env); fi
 
 echo "=== 2. Check vLLM Inkling-2 image (${VLLM_IMAGE}) ==="
 if ! docker image inspect "${VLLM_IMAGE}" >/dev/null 2>&1; then
@@ -42,14 +44,14 @@ if ! docker image inspect "${VLLM_IMAGE}" >/dev/null 2>&1; then
   make build-vllm-inkling2
 fi
 
-echo "=== 3. Download thinkingmachines/Inkling-2-Mini (if not already present) ==="
+echo "=== 3. Download ${MODEL_ID} (if not already present) ==="
 if [[ ! -f "${MODEL_DIR}/config.json" ]]; then
   mkdir -p "${MODEL_DIR}"
-  docker run --rm --env-file .env \
+  docker run --rm "${ENV_FILE_ARGS[@]}" \
     -e HF_HOME="${HALO_SCRATCH}/hf" \
     -v "${HALO_SCRATCH}:${HALO_SCRATCH}" \
     "${VLLM_IMAGE}" \
-    bash -lc "hf download thinkingmachines/Inkling-2-Mini --local-dir '${MODEL_DIR}'"
+    bash -lc "hf download '${MODEL_ID}' --local-dir '${MODEL_DIR}'"
 else
   echo "Found existing checkpoint at ${MODEL_DIR}"
 fi
@@ -63,7 +65,7 @@ HALO_SCRATCH="${HALO_SCRATCH}" \
   VLLM_CUDA_DEVICES="${VLLM_CUDA_DEVICES}" \
   VLLM_TOOL_PARSER=inkling \
   VLLM_REASONING_PARSER=inkling \
-  VLLM_EXTRA_ARGS="--quantization inkling2 --max-model-len 16384" \
+  VLLM_EXTRA_ARGS="--quantization inkling2 --max-model-len 65536" \
   docker compose -f docker-compose.vllm.yml up -d vllm-server
 
 echo "Waiting for http://127.0.0.1:${VLLM_PORT}/health ..."
@@ -76,20 +78,19 @@ for _ in $(seq 1 120); do
 done
 curl -sf "http://127.0.0.1:${VLLM_PORT}/health" >/dev/null
 
-echo "=== 5. Generate exact matched 30-box dataset (seed=42) ==="
-python3 scripts/environments/generate_optics_dataset.py \
-  --num_examples 30 --seed 42 --output "${DATASET_PATH}"
-
-echo "=== 6. Run matched ${NUM_BOXES}-box benchmark against Inkling-2-Mini ==="
+echo "=== 5. Score ${MODEL_ID} on ${DATASET_PATH} ==="
 python3 scripts/environments/benchmark_optics.py \
   --dataset "${DATASET_PATH}" \
-  --limit "${NUM_BOXES}" \
   --provider openai \
   --base_url "http://127.0.0.1:${VLLM_PORT}/v1" \
   --model "${MODEL_DIR}" \
-  --episode_timeout_s "${EPISODE_TIMEOUT_S}" \
-  --per_turn_timeout_s "${PER_TURN_TIMEOUT_S}" \
   --concurrency "${CONCURRENCY}" \
+  --temperature 0.2 \
+  --max_tokens 8192 \
+  --max_turns 24 \
+  --thinking_budget 4096 \
+  --episode_timeout_s 3600 \
+  --per_turn_timeout_s 900 \
   --output "${OUTPUT_PATH}"
 
 echo "Done! Results saved to ${OUTPUT_PATH}"
