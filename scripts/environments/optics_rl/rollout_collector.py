@@ -67,9 +67,14 @@ def compute_reward(
     empty_no_action: bool = False,
     empty_turn_penalty: float = -0.25,
 ) -> float:
-    """Compute trajectory reward under `original` or `shaped` (stronger self-submit bonus + empty-turn penalty)."""
+    """Compute trajectory reward under `original`, `shaped` (stronger self-submit bonus) or `score` (the score alone).
+
+    `score` pays forced and self submissions alike, so a group's advantage follows answer quality, not how it ended.
+    """
     if empty_no_action:
         return float(empty_turn_penalty)
+    if reward_mode == "score":
+        return float(total_score) if submitted else 0.0
     if reward_mode == "shaped":
         if submitted and not forced_submit:
             return 0.80 * float(total_score) + 0.40
@@ -976,7 +981,7 @@ def main() -> None:
     parser.add_argument("--max_prompt_length", type=int, default=9800)
     parser.add_argument("--max_completion_length", type=int, default=6000)
     parser.add_argument("--max_total_length", type=int, default=15360)
-    parser.add_argument("--reward_mode", choices=["original", "shaped"], default="original")
+    parser.add_argument("--reward_mode", choices=["original", "shaped", "score"], default="original")
     parser.add_argument("--penalize_empty_turns", action="store_true")
     parser.add_argument("--empty_turn_penalty", type=float, default=-0.25)
     args = parser.parse_args()

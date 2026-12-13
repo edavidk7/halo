@@ -1,0 +1,47 @@
+[1/18] optics_eval_hard_0014 (hard): total=0.126 center=0.51 type=0.00 param=0.00 shots=4/20 turns=6 end=forced (206.12s)
+    running n=1 total=0.126±0.000 | hard=0.126(n=1) | self-submit=0% forced=100%
+[2/18] optics_eval_easy_0009 (easy): total=0.312 center=0.54 type=0.50 param=0.01 shots=2/12 turns=5 end=forced (208.53s)
+    running n=2 total=0.219±0.093 | easy=0.312(n=1) | hard=0.126(n=1) | self-submit=0% forced=100%
+[3/18] optics_eval_easy_0000 (easy): total=0.257 center=0.75 type=0.17 param=0.03 shots=6/12 turns=6 end=forced (211.34s)
+    running n=3 total=0.232±0.055 | easy=0.284(n=2) | hard=0.126(n=1) | self-submit=0% forced=100%
+[4/18] optics_eval_hard_0005 (hard): total=0.111 center=0.00 type=0.17 param=0.13 shots=20/20 turns=19 end=self (225.89s)
+    running n=4 total=0.202±0.049 | easy=0.284(n=2) | hard=0.119(n=2) | self-submit=25% forced=75%
+[5/18] optics_eval_medium_0004 (medium): total=0.243 center=0.51 type=0.33 param=0.00 shots=11/16 turns=9 end=forced (235.1s)
+    running n=5 total=0.210±0.039 | easy=0.284(n=2) | medium=0.243(n=1) | hard=0.119(n=2) | self-submit=20% forced=80%
+[6/18] optics_eval_hard_0011 (hard): total=0.127 center=0.51 type=0.00 param=0.00 shots=10/20 turns=8 end=forced (272.95s)
+    running n=6 total=0.196±0.035 | easy=0.284(n=2) | medium=0.243(n=1) | hard=0.121(n=3) | self-submit=17% forced=83%
+[7/18] optics_eval_easy_0012 (easy): total=0.233 center=0.00 type=0.67 param=0.00 shots=6/12 turns=7 end=forced (301.6s)
+    running n=7 total=0.201±0.030 | easy=0.267(n=3) | medium=0.243(n=1) | hard=0.121(n=3) | self-submit=14% forced=86%
+[8/18] optics_eval_easy_0006 (easy): total=0.360 center=0.51 type=0.67 param=0.00 shots=3/12 turns=6 end=forced (307.61s)
+    running n=8 total=0.221±0.033 | easy=0.291(n=4) | medium=0.243(n=1) | hard=0.121(n=3) | self-submit=12% forced=88%
+[9/18] optics_eval_easy_0015 (easy): total=0.175 center=0.00 type=0.50 param=0.00 shots=7/12 turns=7 end=forced (314.11s)
+    running n=9 total=0.216±0.029 | easy=0.267(n=5) | medium=0.243(n=1) | hard=0.121(n=3) | self-submit=11% forced=89%
+[10/18] optics_eval_easy_0003 (easy): total=0.117 center=0.00 type=0.33 param=0.00 shots=11/12 turns=9 end=forced (320.03s)
+    running n=10 total=0.206±0.028 | easy=0.242(n=6) | medium=0.243(n=1) | hard=0.121(n=3) | self-submit=10% forced=90%
+[11/18] optics_eval_hard_0002 (hard): total=0.314 center=0.51 type=0.33 param=0.18 shots=16/20 turns=9 end=forced (324.75s)
+    running n=11 total=0.216±0.027 | easy=0.242(n=6) | medium=0.243(n=1) | hard=0.170(n=4) | self-submit=9% forced=91%
+[12/18] optics_eval_medium_0016 (medium): total=0.533 center=1.00 type=0.67 param=0.12 shots=16/16 turns=8 end=self (326.23s)
+    running n=12 total=0.242±0.036 | easy=0.242(n=6) | medium=0.388(n=2) | hard=0.170(n=4) | self-submit=17% forced=83%
+[13/18] optics_eval_medium_0013 (medium): total=0.269 center=0.50 type=0.17 param=0.21 shots=13/16 turns=9 end=forced (328.4s)
+    running n=13 total=0.244±0.033 | easy=0.242(n=6) | medium=0.348(n=3) | hard=0.170(n=4) | self-submit=15% forced=85%
+[14/18] optics_eval_medium_0010 (medium): total=0.154 center=0.00 type=0.33 param=0.09 shots=15/16 turns=12 end=forced (338.26s)
+    running n=14 total=0.238±0.032 | easy=0.242(n=6) | medium=0.300(n=4) | hard=0.170(n=4) | self-submit=14% forced=86%
+[15/18] optics_eval_medium_0001 (medium): total=0.296 center=0.00 type=0.50 param=0.30 shots=11/16 turns=9 end=self (355.22s)
+    running n=15 total=0.242±0.030 | easy=0.242(n=6) | medium=0.299(n=5) | hard=0.170(n=4) | self-submit=20% forced=80%
+[16/18] optics_eval_medium_0007 (medium): total=0.243 center=0.51 type=0.33 param=0.00 shots=14/16 turns=11 end=forced (365.69s)
+    running n=16 total=0.242±0.028 | easy=0.242(n=6) | medium=0.290(n=6) | hard=0.170(n=4) | self-submit=19% forced=81%
+[17/18] optics_eval_hard_0008 (hard): total=0.127 center=0.51 type=0.00 param=0.00 shots=19/20 turns=11 end=self (368.2s)
+    running n=17 total=0.235±0.027 | easy=0.242(n=6) | medium=0.290(n=6) | hard=0.161(n=5) | self-submit=24% forced=76%
+[18/18] optics_eval_hard_0017 (hard): total=0.377 center=0.51 type=0.50 param=0.19 shots=20/20 turns=10 end=forced (372.42s)
+    running n=18 total=0.243±0.027 | easy=0.242(n=6) | medium=0.290(n=6) | hard=0.197(n=6) | self-submit=22% forced=78%
+
+=== 3D Optical Black-Box Benchmark Summary ===
+Split         N    Total      SE   Center     Type    Param   Shots  Submit%   Self%
+------------------------------------------------------------------------------------
+easy          6    0.242   0.036    0.299    0.472    0.006     5.8   100.0%    0.0%
+medium        6    0.290   0.052    0.419    0.389    0.123    13.3   100.0%   33.3%
+hard          6    0.197   0.048    0.422    0.167    0.083    14.8   100.0%   33.3%
+ALL          18    0.243   0.027    0.380    0.343    0.070    11.3   100.0%   22.2%
+
+Saved full trajectories to /mnt/halo/evals/ablation2_rsft_4096_heldout.jsonl
+
