@@ -1,7 +1,7 @@
 # Engineering Worklog — `ft-inkling` (`thinkingmachines/Inkling-2-Mini`; focus moved from `lens-env` to `optical_black_box`)
 
-Last updated: 2026-12-12 ~18:20 UTC (optical black-box base eval running with the fixed harness)
-Branch: `work` (descends from `halo/competition` tip `f46dfdbb0bd1217101ed308fd449485d0602d01e`, Halo 1.3.1)
+Last updated: 2026-12-12 ~18:50 UTC (optical black-box base eval done: 0.202 ± 0.016)
+Branch: `work` (descends from Halo's `competition` tip `f46dfdbb0bd1217101ed308fd449485d0602d01e`, Halo 1.3.1)
 Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 
 ## 1. Track & Architecture Decisions
@@ -18,7 +18,7 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 ## 2. What Has Been Built & Verified
 
 ### Branch & setup (`738dd326`, `c8f7a5d0`, `8e35c8da`)
-- Merged `halo/competition` (Halo 1.3.1, `f46dfdbb`) and `origin/lensing-env` (`3735557c`) into `work`.
+- Merged Halo's `competition` (Halo 1.3.1, `f46dfdbb`) and `origin/lensing-env` (`3735557c`) into `work`.
 - Updated `base_commit` to `f46dfdbb0bd1217101ed308fd449485d0602d01e`, set `track: "ft-inkling"`, `extra.model: "thinkingmachines/Inkling-2-Mini"`, and recorded acknowledgment in `competition/SUBMISSION.md`.
 - Cleaned up temporary `training_infra` branch (deleted locally, on `origin`, and on `rci4`).
 
@@ -110,8 +110,35 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - Causes: Inkling 2's chat template defaults to `reasoning_effort` 0.9 and re-renders `reasoning_content` of past turns, so each runaway thought (~4.1k tokens) was fed back; the benchmark aborted an episode on malformed tool-call JSON.
 - Tried and not enough: vLLM `thinking_token_budget` (the Inkling reasoning parser closes the whole message when the cap binds, so no tool call follows); `reasoning_effort: none` and a named `tool_choice` on a final turn (Mini still thinks ~8k tokens).
 - Fix in `benchmark_optics.py` (OpenAI provider): past assistant turns keep only text and tool calls (prompts stay ~3.9k tokens); `--thinking_level` goes out as the template's `reasoning_effort`; malformed tool arguments come back as an argument error; an episode that ends without a submission gets one last turn prefilled into its JSON answer (`continue_final_message`, no thinking block), recorded as `forced_submit`. 6-box check (`base-check6-prefill`, effort medium, `max_tokens` 8192): 100% graded, mean 0.195 (easy 0.27, medium 0.19, hard 0.12; n=6, not a result).
-- `scripts/environments/modal_optics_eval.py`: one-H200 Modal eval (eval-split dataset → vLLM → benchmark → `runs/optics/<out-name>`). Full base run `base-eval60-v2` launched with effort medium, `max_tokens` 8192.
+- one-H200 Modal eval (now `scripts/environments/modal_optics_grpo.py --mode eval`) (eval-split dataset → vLLM → benchmark → `runs/optics/<out-name>`). Full base run `base-eval60-v2` launched with effort medium, `max_tokens` 8192.
 - Implication for training: Mini rarely submits on its own; the rollout collector must use the same harness (history without reasoning, forced final answer), and GRPO should reward submitting before the budget runs out.
+
+### Optical black-box base result (2026-12-12, `base-eval60-v2`)
+- Inkling-2-Mini, 60 eval-split boxes (seed 0, `--split eval`, 20 per difficulty), greedy, `max_tokens` 8192, `--thinking_level medium`, forced final answer when no submission; 1 H200, 26 min, 0 errors.
+
+  | Split | n | Total | All-empty floor | Center | Port type | Port param | Shots |
+  |---|---|---|---|---|---|---|---|
+  | easy | 20 | 0.248 ± 0.029 | 0.239 | 0.302 | 0.450 | 0.037 | 6.2 |
+  | medium | 20 | 0.224 ± 0.027 | 0.156 | 0.195 | 0.392 | 0.096 | 8.4 |
+  | hard | 20 | 0.134 ± 0.023 | 0.053 | 0.191 | 0.200 | 0.040 | 8.4 |
+  | all | 60 | **0.202 ± 0.016** | 0.149 | 0.229 | 0.347 | 0.058 | 7.7 |
+
+- The all-empty floor is the grade of a hypothesis with every slot `empty` on the same boxes. Mini is ~0.05 above it overall and within noise of it on easy boxes; parameter credit is near zero.
+- 59 of 60 answers came from the forced final turn; 1 episode called `submit_hypothesis` itself. Mini fires ~8 shots, then reasons until the token cap.
+- Training targets: submit unprompted, choose discriminating shots, read parameters. Report a trained model against both 0.202 and the 0.149 floor.
+- Docs: `agent-docs/training-methods/async-grpo/environments/tasks/optical-black-box.md` (environment, reward, data splits, benchmark), registry and runtime rows in the environments README, ownership row in `skills/docs/docs-ownership.md`.
+
+### Optical black-box iterated Offline GRPO `grpo1` (launched 2026-12-12 ~23:20 UTC, `fbbd71cf`)
+- `scripts/environments/collect_optics_grpo.py` + `scripts/environments/modal_optics_grpo.py --mode train --run-name grpo1 --rounds 3 --n-boxes 32 --group-size 4 --answer-samples 4`; config `examples/grpo/offline/inkling2/inkling2-mini-optics-lora.yaml` (attention LoRA r16, lr 5e-5, kl_beta 0.05, 1 epoch, grad-acc 8). One H200 at a time; outputs `runs/optics/grpo1/round<r>/`.
+- Groups: `first_move` (box opening prompt, first reply of 4 episodes at T=0.8, episode grade) and `answer` (one episode's history to the forced-answer turn, 4 sampled diagnoses, each graded). Render check (`--mode check-render`) confirmed tools, `reasoning_effort` medium (`Thinking effort level: 0.7`), native tool calls and the prefilled answer opening render as vLLM served them.
+- Round 1: 128 episodes, mean 0.224 at T=0.8, 2 self-submitted; 32 first-move + 122 answer groups, 147/149 train groups kept; 74 steps, 1,603 s on one H200.
+- Round 1 eval (same 60 boxes, greedy): **0.215 ± 0.016**, paired vs base +0.013 ± 0.016 (29 wins, 24 losses): within noise. Center 0.229 → 0.290, port type 0.347 → 0.328, port param 0.058 → 0.069, shots 7.7 → 6.8, 0 self-submitted.
+- Round 2 (from round 1's checkpoint, fresh boxes): 128 episodes, mean 0.229 at T=0.8; 147/148 train groups kept; 1,643 s. Eval **0.195 ± 0.015**, paired vs base −0.007 ± 0.017: within noise. Center 0.190, port type 0.336, port param 0.075, shots 7.0, 0 self-submitted.
+- Round 3: 128 episodes, mean 0.230 at T=0.8; 143/147 train groups kept; 1,575 s. Eval **0.190 ± 0.016**, paired vs base −0.012 ± 0.016. Center 0.190, port type 0.350, port param 0.051, shots 7.6, 0 self-submitted.
+- Verdict on `grpo1`: no round differs from base beyond noise (paired +0.013, −0.007, −0.012, each ±0.016); none learned to submit unprompted. Checkpoints stay in the volume (`runs/optics/grpo1/round<r>/ckpt_merged{,_vllm}`).
+- `grpo2` (app `ap-70n6MZxpcKJ1JOSpdc1eEx`, launched 2026-12-13 ~05:40 UTC): answer-weighted single round from base, 64 boxes × 2 episodes, 8 sampled answers per history, 2 epochs (`--overrides '{"num_train_epochs": 2.0}'`).
+- `grpo2` result: 128 episodes, mean 0.205 at T=0.8; 180 informative groups, 174/176 train groups kept; 2 epochs, 6,193 s on one H200. Eval **0.230 ± 0.017**, paired vs base +0.028 ± 0.018 (34 wins, 20 losses): best run so far, still under 2 standard errors. Center 0.235, port type 0.372, port param 0.102 (base 0.058), shots 6.3, 0 self-submitted, 0 errors. Checkpoint `runs/optics/grpo2/round1/ckpt_merged{,_vllm}`.
+- Round 1 group signal: first-move groups mean reward spread 0.200 (sd 0.080), answer groups 0.166 (sd 0.066). The groups carry signal; ~600 rows and one epoch per round have not moved the greedy eval beyond its ±0.016 noise.
 
 ## 3. Environment & Infrastructure Notes
 
@@ -130,8 +157,8 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 ## 4. What Is Left To Do — Both Environments (Priority Order)
 
 ### A. Optical Black-Box (`optical_black_box`) — current focus
-1. **Base eval of Inkling-2-Mini** on 60 eval-split boxes: running (`base-eval60-v2`); tool calls through vLLM's Inkling parser verified.
-2. **Offline training loop for Mini** (Halo refuses live environmental GRPO on Mini): rollout collector over the environment + vLLM, Offline GRPO rows (prompt sizes measured first), train → merge → export → eval, as for lens-env. Consider rejection-sampling SFT on all turns of the best episodes, since GRPO groups only cover early turns.
+1. **Base eval**: done, 0.202 ± 0.016 (all-empty floor 0.149), `runs/optics/base-eval60-v2`.
+2. **Offline training loop for Mini**: built and running (`grpo1`, see above). Round 1 is within noise of base; rounds 2–3 running. Next levers if flat: more answer samples per history (dense signal on parameter reading), rejection-sampling SFT on the best episodes' turns.
 3. **Remaining fixes**: the tool schemas are still written twice (environment and benchmark); the benchmark adds a wall-clock line to the user prompt that training would not see; no lifecycle tests (`build_environment` → reset → `fire_laser` → budget → submit → grade); no `context_fields`/difficulty slices config; `fire_laser` does not enforce its documented ±12 mm / ±45° ranges; an all-empty hypothesis scores ~0.2 on easy boxes from correctly empty ports; `is_solvable_box` checks reachability, not identifiability; Dan's scripts stub `halo` only when torch is missing.
 4. **Gates in the image**: `ruff`, `pytest -m cpu tests/cpu/conventions tests/cpu/environments`; document `optical_black_box` in `agent-docs/training-methods/async-grpo/environments/README.md` and `skills/docs/docs-ownership.md`.
 5. **One-command eval + HF repos** for the trained model and data (private under `dave7k` until the participant says otherwise).

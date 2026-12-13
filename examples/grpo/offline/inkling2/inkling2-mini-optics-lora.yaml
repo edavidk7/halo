@@ -1,0 +1,65 @@
+# Inkling-2-Mini LoRA Offline GRPO on optical black-box groups (one H200).
+# Rows come from scripts/environments/collect_optics_grpo.py: text-only, tools and reasoning effort per row.
+# scripts/environments/modal_optics_grpo.py fills model_name_or_path, dataset and output_dir per round.
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (text tower attention; PEFT computes the KL reference live by disabling the adapters) ---
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+# --- Dataset ---
+dataset: /mnt/halo/runs/optics/grpo/round1/offline_grpo.jsonl
+tools_field: tools
+reasoning_effort_field: reasoning_effort
+test_size: 0.03
+dataset_num_proc: 4
+
+# --- Offline GRPO ---
+loss_type: dapo
+advantage_method: quantile_norm
+policy_gradient_formulation: prob_weighted
+kl_beta: 0.05
+initial_min_log_prob: -0.5
+min_log_prob: -3.0
+drop_degenerate_groups: true
+use_chunked_grpo_logprobs: true
+
+# --- Lengths & batching (the collector drops rows over 12k tokens) ---
+max_prompt_length: 11000
+max_completion_length: 8192
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+# --- Optimizer & schedule ---
+learning_rate: 5.0e-05
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 3
+num_train_epochs: 1.0
+
+# --- Checkpointing & logging ---
+output_dir: /mnt/halo/runs/optics/grpo/round1/ckpt_lora
+save_strategy: epoch
+save_total_limit: 1
+save_only_model: true
+eval_strategy: "no"
+generate_eval_examples: false
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
