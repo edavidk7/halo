@@ -1,0 +1,29 @@
+[1/9] optics_medium_0001 (medium): total=0.443 center=0.54 type=0.50 param=0.33 shots=16/16 turns=8 end=self (279.45s)
+    running n=1 total=0.443±0.000 | medium=0.443(n=1) | self-submit=100% forced=0%
+[2/9] optics_hard_0005 (hard): total=0.125 center=0.50 type=0.00 param=0.00 shots=20/20 turns=10 end=self (328.59s)
+    running n=2 total=0.284±0.159 | medium=0.443(n=1) | hard=0.125(n=1) | self-submit=100% forced=0%
+[3/9] optics_hard_0002 (hard): total=0.176 center=0.00 type=0.33 param=0.15 shots=18/20 turns=9 end=forced (350.55s)
+    running n=3 total=0.248±0.098 | medium=0.443(n=1) | hard=0.151(n=2) | self-submit=67% forced=33%
+[4/9] optics_easy_0000 (easy): total=0.422 center=0.75 type=0.67 param=0.00 shots=6/12 turns=7 end=forced (350.66s)
+    running n=4 total=0.291±0.082 | easy=0.422(n=1) | medium=0.443(n=1) | hard=0.151(n=2) | self-submit=50% forced=50%
+[5/9] optics_medium_0007 (medium): total=0.199 center=0.00 type=0.50 param=0.06 shots=9/16 turns=7 end=forced (353.26s)
+    running n=5 total=0.273±0.066 | easy=0.422(n=1) | medium=0.321(n=2) | hard=0.151(n=2) | self-submit=40% forced=60%
+[6/9] optics_medium_0004 (medium): total=0.192 center=0.00 type=0.50 param=0.04 shots=16/16 turns=10 end=forced (377.22s)
+    running n=6 total=0.259±0.056 | easy=0.422(n=1) | medium=0.278(n=3) | hard=0.151(n=2) | self-submit=33% forced=67%
+[7/9] optics_easy_0006 (easy): total=0.323 center=0.51 type=0.50 param=0.05 shots=7/12 turns=7 end=forced (377.33s)
+    running n=7 total=0.268±0.048 | easy=0.372(n=2) | medium=0.278(n=3) | hard=0.151(n=2) | self-submit=29% forced=71%
+[8/9] optics_easy_0003 (easy): total=0.199 center=0.00 type=0.50 param=0.06 shots=11/12 turns=12 end=forced (399.42s)
+    running n=8 total=0.260±0.042 | easy=0.315(n=3) | medium=0.278(n=3) | hard=0.151(n=2) | self-submit=25% forced=75%
+[9/9] optics_hard_0008 (hard): total=0.117 center=0.00 type=0.33 param=0.00 shots=19/20 turns=17 end=forced (417.78s)
+    running n=9 total=0.244±0.041 | easy=0.315(n=3) | medium=0.278(n=3) | hard=0.139(n=3) | self-submit=22% forced=78%
+
+=== 3D Optical Black-Box Benchmark Summary ===
+Split         N    Total      SE   Center     Type    Param   Shots  Submit%   Self%
+------------------------------------------------------------------------------------
+easy          3    0.315   0.064    0.420    0.556    0.038     8.0   100.0%    0.0%
+medium        3    0.278   0.083    0.179    0.500    0.145    13.7   100.0%   33.3%
+hard          3    0.139   0.019    0.167    0.222    0.050    19.0   100.0%   33.3%
+ALL           9    0.244   0.041    0.255    0.426    0.077    13.6   100.0%   22.2%
+
+Saved full trajectories to /mnt/halo/evals/ablation1_grpo_tuned_4096_matched9.jsonl
+

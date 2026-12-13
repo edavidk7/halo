@@ -35,7 +35,9 @@ DEFAULT_PRIOR_2048_RESULTS = pathlib.Path(
 )
 DEFAULT_OUT_DIR = _REPO_ROOT / "artifacts" / "optics_rl"
 TRAIN_START_SEED = 1_000_000
+TRAIN_EXTRA_START_SEED = 2_000_000
 EVAL_START_SEED = 0
+EVAL_LARGE_START_SEED = 3_000_000
 
 
 def _canonical_spec(spec: dict[str, Any]) -> str:
@@ -122,9 +124,13 @@ def main() -> None:
     parser.add_argument("--prior_2048", type=pathlib.Path, default=DEFAULT_PRIOR_2048_RESULTS)
     parser.add_argument("--out_dir", type=pathlib.Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--num_train", type=int, default=45)
+    parser.add_argument("--num_train_extra", type=int, default=96)
     parser.add_argument("--num_eval", type=int, default=18)
+    parser.add_argument("--num_eval_large", type=int, default=60)
     parser.add_argument("--train_seed", type=int, default=TRAIN_START_SEED)
+    parser.add_argument("--train_extra_seed", type=int, default=TRAIN_EXTRA_START_SEED)
     parser.add_argument("--eval_seed", type=int, default=EVAL_START_SEED)
+    parser.add_argument("--eval_large_seed", type=int, default=EVAL_LARGE_START_SEED)
     args = parser.parse_args()
 
     matched9, b30_rows, b30_seeds = _extract_matched9_and_b30_seeds(args.benchmark_30, args.prior_2048)
@@ -133,33 +139,60 @@ def main() -> None:
     for idx, row in enumerate(train_rows):
         row["id"] = f"optics_train_{row['difficulty']}_{idx:04d}"
 
+    extra_rows: list[dict[str, Any]] = []
+    if args.num_train_extra > 0:
+        extra_rows = generate_dataset_rows(
+            num_examples=args.num_train_extra, seed=args.train_extra_seed, split="train"
+        )
+        for idx, row in enumerate(extra_rows):
+            row["id"] = f"optics_train_extra_{row['difficulty']}_{idx:04d}"
+
     eval_rows = generate_dataset_rows(num_examples=args.num_eval, seed=args.eval_seed, split="eval")
     for idx, row in enumerate(eval_rows):
         row["id"] = f"optics_eval_{row['difficulty']}_{idx:04d}"
 
-    _assert_pairwise_disjoint(
-        {
-            "train_boxes": (train_rows, [int(r["seed"]) for r in train_rows]),
-            "matched9": (matched9, b30_seeds[:9]),
-            "b30_all": (b30_rows, b30_seeds),
-            "heldout_eval": (eval_rows, [int(r["seed"]) for r in eval_rows]),
-        }
-    )
+    eval_large_rows: list[dict[str, Any]] = []
+    if args.num_eval_large > 0:
+        eval_large_rows = generate_dataset_rows(num_examples=args.num_eval_large, seed=args.eval_large_seed, split="eval")
+        for idx, row in enumerate(eval_large_rows):
+            row["id"] = f"optics_eval_large_{row['difficulty']}_{idx:04d}"
+
+    named_sets: dict[str, tuple[list[dict[str, Any]], list[int]]] = {
+        "train_boxes": (train_rows, [int(r["seed"]) for r in train_rows]),
+        "matched9": (matched9, b30_seeds[:9]),
+        "b30_all": (b30_rows, b30_seeds),
+        "heldout_eval": (eval_rows, [int(r["seed"]) for r in eval_rows]),
+    }
+    if extra_rows:
+        named_sets["train_boxes_extra"] = (extra_rows, [int(r["seed"]) for r in extra_rows])
+    if eval_large_rows:
+        named_sets["heldout_eval_large"] = (eval_large_rows, [int(r["seed"]) for r in eval_large_rows])
+
+    _assert_pairwise_disjoint(named_sets)
 
     out_dir = args.out_dir
     _write_jsonl(out_dir / "matched9.jsonl", matched9)
     _write_jsonl(out_dir / "train_boxes.jsonl", train_rows)
+    if extra_rows:
+        _write_jsonl(out_dir / "train_boxes_extra.jsonl", extra_rows)
     _write_jsonl(out_dir / "heldout_eval.jsonl", eval_rows)
+    if eval_large_rows:
+        _write_jsonl(out_dir / "heldout_eval_large.jsonl", eval_large_rows)
 
     print("=== Dataset Preparation & Disjointness Verification ===")
-    for label, rows, seeds in (
+    summary_items = [
         ("matched9", matched9, b30_seeds[:9]),
         ("b30_all", b30_rows, b30_seeds),
         ("train_boxes", train_rows, [int(r["seed"]) for r in train_rows]),
-        ("heldout_eval", eval_rows, [int(r["seed"]) for r in eval_rows]),
-    ):
+    ]
+    if extra_rows:
+        summary_items.append(("train_boxes_extra", extra_rows, [int(r["seed"]) for r in extra_rows]))
+    summary_items.append(("heldout_eval", eval_rows, [int(r["seed"]) for r in eval_rows]))
+    if eval_large_rows:
+        summary_items.append(("heldout_eval_large", eval_large_rows, [int(r["seed"]) for r in eval_large_rows]))
+    for label, rows, seeds in summary_items:
         diffs = dict(Counter(r["difficulty"] for r in rows))
-        print(f"  {label:<14} n={len(rows):>2}  seeds=[{min(seeds)}..{max(seeds)}]  diffs={diffs}")
+        print(f"  {label:<18} n={len(rows):>2}  seeds=[{min(seeds)}..{max(seeds)}]  diffs={diffs}")
     print("  Disjointness: 0 seed overlaps and 0 canonical box_spec overlaps across all disjoint pairs.")
 
 

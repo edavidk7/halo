@@ -1,0 +1,17 @@
+{
+  "round": 1,
+  "model": "policy",
+  "n_boxes": 45,
+  "best_of_n": 4,
+  "n_episodes": 180,
+  "mean_score": 0.2369,
+  "self_submit_rate": 0.1944,
+  "self_submitted_count": 35,
+  "self_submitted_mean_score": 0.3025,
+  "boxes_with_any_self_submit": 25,
+  "reasoning_effort": "medium",
+  "thinking_budget": 4096,
+  "temperature": 0.7,
+  "elapsed_s": 3240.9,
+  "rft_episodes_jsonl": "/mnt/halo/runs/ablation2_rsft/rft/rft_base45/rft_episodes.jsonl"
+}

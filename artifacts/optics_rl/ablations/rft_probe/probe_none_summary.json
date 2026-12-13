@@ -1,0 +1,17 @@
+{
+  "round": 1,
+  "model": "policy",
+  "n_boxes": 6,
+  "best_of_n": 4,
+  "n_episodes": 24,
+  "mean_score": 0.2264,
+  "self_submit_rate": 0.2083,
+  "self_submitted_count": 5,
+  "self_submitted_mean_score": 0.3426,
+  "boxes_with_any_self_submit": 4,
+  "reasoning_effort": null,
+  "thinking_budget": 4096,
+  "temperature": 0.7,
+  "elapsed_s": 498.2,
+  "rft_episodes_jsonl": "/mnt/halo/runs/rft_probe/rft/probe_none/rft_episodes.jsonl"
+}

@@ -1,0 +1,41 @@
+{
+  "round": 1,
+  "model": "policy",
+  "n_boxes": 24,
+  "n_anchors": 24,
+  "anchor_mean_score": 0.2165,
+  "anchor_mean_reward": 0.1238,
+  "anchor_self_submit_rate": 0.0417,
+  "n_forks": 264,
+  "fork_mean_score": 0.2282,
+  "fork_mean_reward": 0.1325,
+  "fork_self_submit_rate": 0.053,
+  "candidate_groups": 66,
+  "kept_groups": 61,
+  "total_training_completions": 228,
+  "drop_reasons": {
+    "completion_too_long": 33,
+    "group_too_few_valid_completions": 5
+  },
+  "sampling_config": {
+    "temperature": 0.7,
+    "thinking_budget": 4096,
+    "max_tokens": 8192,
+    "max_turns": 24,
+    "group_size": 4,
+    "fork_turns": 3,
+    "episode_timeout_s": 3600.0,
+    "per_turn_timeout_s": 900.0,
+    "max_prompt_length": 9800,
+    "max_completion_length": 6000,
+    "max_total_length": 15360
+  },
+  "token_stats": {
+    "prompt_tokens_max": 9586,
+    "prompt_tokens_mean": 3538.4,
+    "completion_tokens_max": 5845,
+    "completion_tokens_mean": 2248.3
+  },
+  "elapsed_s": 4213.5,
+  "offline_grpo_jsonl": "/mnt/halo/runs/optics_rl_v1/round1/data/offline_grpo.jsonl"
+}

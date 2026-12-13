@@ -71,6 +71,22 @@ for name, rel in (("halo", "halo"), ("halo.environments", "halo/environments"), 
 """
 
 
+def _await_call(call: modal.FunctionCall[Any], label: str) -> Any:
+    """Poll a spawned Modal FunctionCall in 5-minute chunks, refreshing the handle on timeout/JWT expiry."""
+    call_id = call.object_id
+    while True:
+        try:
+            return modal.FunctionCall.from_id(call_id).get(timeout=300)
+        except TimeoutError:
+            print(f"[{label}] still running on Modal (call_id={call_id})...", flush=True)
+        except Exception as exc:
+            if "Jwt is expired" in str(exc) or "AuthError" in type(exc).__name__:
+                print(f"[{label}] refreshing Modal handle after auth error: {exc}", flush=True)
+                time.sleep(2)
+                continue
+            raise
+
+
 def _ensure_mnt_dirs() -> None:
     for rel in ("hf/datasets", "tmp", "datasets", "evals", "runs"):
         pathlib.Path("/mnt/halo", rel).mkdir(parents=True, exist_ok=True)
@@ -172,10 +188,19 @@ def collect_round_rollouts(
     fork_turns: int = 3,
     concurrency: int = 24,
     temperature: float = 0.7,
-    max_num_seqs: int = 48,
+    max_num_seqs: int = 64,
+    reasoning_effort: str | None = None,
+    reward_mode: str = "original",
+    penalize_empty_turns: bool = False,
+    empty_turn_penalty: float = -0.25,
 ) -> dict[str, Any]:
     """Serve `model_path` via vLLM on 1x H200 and run `rollout_collector.py` for one round."""
-    runs_volume.reload()
+    os.environ["TMPDIR"] = "/tmp"
+    if model_path != BASE_MODEL and not pathlib.Path(model_path).exists():
+        try:
+            runs_volume.reload()
+        except RuntimeError as exc:
+            print(f"[round {round_idx}] skipping runs_volume.reload() after warning: {exc}", flush=True)
     _ensure_mnt_dirs()
 
     round_dir = pathlib.Path("/mnt/halo/runs") / run_name / f"round{round_idx}"
@@ -234,6 +259,11 @@ def collect_round_rollouts(
             raise RuntimeError("vllm health check timed out after 1800s")
         print(f"[round {round_idx}] vLLM healthy in {time.monotonic() - t_vllm:.1f}s ({model_path})", flush=True)
 
+        extra_args = (
+            f", '--reward_mode', '{reward_mode}', '--empty_turn_penalty', '{empty_turn_penalty}'"
+            + (f", '--reasoning_effort', '{reasoning_effort}'" if reasoning_effort else "")
+            + (", '--penalize_empty_turns'" if penalize_empty_turns else "")
+        )
         cmd = _ENV_STUB + (
             f"import runpy; sys.argv = ['rollout_collector', "
             f"'--dataset', '{ds_path}', "
@@ -250,7 +280,7 @@ def collect_round_rollouts(
             f"'--max_turns', '24', "
             f"'--thinking_budget', '4096', "
             f"'--episode_timeout_s', '3600', "
-            f"'--per_turn_timeout_s', '900']\n"
+            f"'--per_turn_timeout_s', '900'{extra_args}]\n"
             "runpy.run_path('/workspace/scripts/environments/optics_rl/rollout_collector.py', run_name='__main__')"
         )
         res = subprocess.run(["python", "-c", cmd], capture_output=False, text=True)
@@ -286,11 +316,17 @@ def train_and_merge_round(
     learning_rate: float = 2.0e-5,
     kl_beta: float = 0.05,
     num_train_epochs: float = 2.0,
+    lora_r: int | None = None,
+    lora_alpha: int | None = None,
 ) -> dict[str, Any]:
     """Train Offline GRPO LoRA for one round, verify adapter, merge to bf16, and export `_vllm` checkpoint."""
     import yaml  # noqa: PLC0415
 
-    runs_volume.reload()
+    os.environ["TMPDIR"] = "/tmp"
+    try:
+        runs_volume.reload()
+    except RuntimeError as exc:
+        print(f"[round {round_idx}] skipping runs_volume.reload() after warning: {exc}", flush=True)
     _ensure_mnt_dirs()
 
     resolved_model_path = _resolve_base_snapshot_dir() if model_name_or_path == BASE_MODEL else model_name_or_path
@@ -327,6 +363,10 @@ def train_and_merge_round(
             "num_train_epochs": num_train_epochs,
         }
     )
+    if lora_r is not None and lora_r > 0:
+        cfg["lora_r"] = lora_r
+    if lora_alpha is not None and lora_alpha > 0:
+        cfg["lora_alpha"] = lora_alpha
     cfg_path = round_dir / "offline_grpo.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
 
@@ -432,6 +472,8 @@ def check_round_state(run_name: str, round_idx: int) -> dict[str, Any]:
 
     train_res: dict[str, Any] | None = None
     if has_checkpoints:
+        import yaml  # noqa: PLC0415
+
         ckpt_dir = round_dir / "ckpt_grpo_lora"
         ckpts = sorted(ckpt_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
         adapter_dir = ckpts[-1] if ckpts else ckpt_dir
@@ -441,6 +483,10 @@ def check_round_state(run_name: str, round_idx: int) -> dict[str, Any]:
             trainer_state = json.loads(state_path.read_text(encoding="utf-8"))
         trainer_log_path = round_dir / "trainer.log"
         log_text = trainer_log_path.read_text(encoding="utf-8") if trainer_log_path.exists() else ""
+        cfg_path = round_dir / "offline_grpo.yaml"
+        saved_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+        log_history = trainer_state.get("log_history", [])
+        train_runtime = next((e.get("train_runtime") for e in reversed(log_history) if "train_runtime" in e), None)
         n_groups = (
             sum(1 for line in grpo_ds.read_text(encoding="utf-8").splitlines() if line.strip())
             if grpo_ds.is_file()
@@ -448,18 +494,18 @@ def check_round_state(run_name: str, round_idx: int) -> dict[str, Any]:
         )
         train_res = {
             "round": round_idx,
-            "model_name_or_path": None,
+            "model_name_or_path": saved_cfg.get("model_name_or_path"),
             "n_groups_input": n_groups,
-            "test_size": None,
+            "test_size": saved_cfg.get("test_size"),
             "kept_group_logs": _extract_kept_group_logs(log_text),
             "adapter_dir": str(adapter_dir),
             "merged_dir": str(merged_dir),
             "vllm_dir": str(vllm_dir),
-            "train_elapsed_s": None,
+            "train_elapsed_s": round(float(train_runtime), 1) if train_runtime is not None else None,
             "merge_elapsed_s": None,
             "export_elapsed_s": None,
             "global_step": trainer_state.get("global_step"),
-            "log_history": trainer_state.get("log_history", []),
+            "log_history": log_history,
             "trainer_log": log_text,
         }
 
@@ -487,7 +533,12 @@ def evaluate_checkpoint(
     concurrency: int = 9,
 ) -> dict[str, Any]:
     """Serve `model_path` via vLLM on 1x H200 and run `benchmark_optics.py` with pinned R1 settings."""
-    runs_volume.reload()
+    os.environ["TMPDIR"] = "/tmp"
+    if model_path != BASE_MODEL and not pathlib.Path(model_path).exists():
+        try:
+            runs_volume.reload()
+        except RuntimeError as exc:
+            print(f"[eval {eval_name}] skipping runs_volume.reload() after warning: {exc}", flush=True)
     _ensure_mnt_dirs()
 
     served_path = _resolve_base_snapshot_dir() if model_path == BASE_MODEL else model_path
@@ -578,12 +629,261 @@ def evaluate_checkpoint(
     }
 
 
-def _select_round_boxes(all_rows: list[dict[str, Any]], round_idx: int) -> list[dict[str, Any]]:
-    """Split the 45 balanced train boxes into two balanced 24-box rounds covering all 45 boxes."""
-    if len(all_rows) >= 45:
+def _select_round_boxes(
+    all_rows: list[dict[str, Any]], round_idx: int, total_rounds: int = 2
+) -> list[dict[str, Any]]:
+    """Split training boxes across rounds (preserving the exact 24/24 split on 45-box 2-round runs)."""
+    if len(all_rows) == 45 and total_rounds == 2:
         return all_rows[:24] if round_idx == 1 else all_rows[21:45]
-    half = max(1, len(all_rows) // 2)
-    return all_rows[:half] if round_idx == 1 else all_rows[half:]
+    if total_rounds <= 1:
+        return all_rows
+    chunk = max(1, len(all_rows) // total_rounds)
+    start = (round_idx - 1) * chunk
+    end = len(all_rows) if round_idx == total_rounds else start + chunk
+    return all_rows[start:end]
+
+
+@app.function(
+    image=vllm_image,
+    gpu="H200",
+    cpu=16,
+    memory=65536,
+    volumes={"/mnt/hf-cache": hf_cache_volume, "/mnt/halo": runs_volume},
+    timeout=4 * 3600,
+)
+def collect_rft_episodes_remote(
+    *,
+    run_name: str,
+    tag: str,
+    model_path: str,
+    boxes_jsonl: str,
+    best_of_n: int = 4,
+    concurrency: int = 24,
+    temperature: float = 0.7,
+    reasoning_effort: str | None = None,
+    max_num_seqs: int = 64,
+) -> dict[str, Any]:
+    """Serve `model_path` via vLLM on 1x H200 and run `rollout_collector.py --mode rft`."""
+    os.environ["TMPDIR"] = "/tmp"
+    if model_path != BASE_MODEL and not pathlib.Path(model_path).exists():
+        try:
+            runs_volume.reload()
+        except RuntimeError as exc:
+            print(f"[rft {tag}] skipping runs_volume.reload() after warning: {exc}", flush=True)
+    _ensure_mnt_dirs()
+
+    served_path = _resolve_base_snapshot_dir() if model_path == BASE_MODEL else model_path
+    rft_dir = pathlib.Path("/mnt/halo/runs") / run_name / "rft" / tag
+    rft_dir.mkdir(parents=True, exist_ok=True)
+    ds_path = rft_dir / f"{tag}_boxes.jsonl"
+    ds_path.write_text(boxes_jsonl, encoding="utf-8")
+    vllm_log_path = rft_dir / "vllm_rft.log"
+
+    vllm_log = vllm_log_path.open("w", encoding="utf-8")  # noqa: SIM115
+    server = subprocess.Popen(
+        [
+            "vllm",
+            "serve",
+            served_path,
+            "--port",
+            "8000",
+            "--served-model-name",
+            "policy",
+            "--max-model-len",
+            "65536",
+            "--max-num-seqs",
+            str(max_num_seqs),
+            "--gpu-memory-utilization",
+            "0.85",
+            "--moe-backend",
+            "triton",
+            "--enable-prefix-caching",
+            "--quantization",
+            "inkling2",
+            "--enable-auto-tool-choice",
+            "--tool-call-parser",
+            "inkling",
+            "--reasoning-parser",
+            "inkling",
+        ],
+        stdout=vllm_log,
+        stderr=subprocess.STDOUT,
+    )
+
+    try:
+        t_vllm = time.monotonic()
+        for _ in range(360):
+            if server.poll() is not None:
+                raise RuntimeError("vllm exited prematurely:\n" + vllm_log_path.read_text(encoding="utf-8")[-4000:])
+            try:
+                urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5)
+                break
+            except Exception:
+                time.sleep(5)
+        else:
+            raise RuntimeError("vllm health check timed out after 1800s")
+        print(f"[rft {tag}] vLLM healthy in {time.monotonic() - t_vllm:.1f}s ({served_path})", flush=True)
+
+        extra = f", '--reasoning_effort', '{reasoning_effort}'" if reasoning_effort else ""
+        cmd = _ENV_STUB + (
+            f"import runpy; sys.argv = ['rollout_collector', "
+            f"'--mode', 'rft', "
+            f"'--dataset', '{ds_path}', "
+            f"'--base_url', 'http://127.0.0.1:8000/v1', "
+            f"'--model', 'policy', "
+            f"'--tokenizer_path', '{BASE_MODEL}', "
+            f"'--out_dir', '{rft_dir}', "
+            f"'--best_of_n', '{best_of_n}', "
+            f"'--concurrency', '{concurrency}', "
+            f"'--temperature', '{temperature}', "
+            f"'--max_tokens', '8192', "
+            f"'--max_turns', '24', "
+            f"'--thinking_budget', '4096', "
+            f"'--episode_timeout_s', '3600', "
+            f"'--per_turn_timeout_s', '900'{extra}]\n"
+            "runpy.run_path('/workspace/scripts/environments/optics_rl/rollout_collector.py', run_name='__main__')"
+        )
+        res = subprocess.run(["python", "-c", cmd], capture_output=False, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"rollout_collector --mode rft exited with code {res.returncode}")
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            server.kill()
+        vllm_log.close()
+
+    summary = json.loads((rft_dir / "rft_summary.json").read_text(encoding="utf-8"))
+    episodes_text = (rft_dir / "rft_episodes.jsonl").read_text(encoding="utf-8")
+    runs_volume.commit()
+    return {"summary": summary, "episodes_jsonl": episodes_text}
+
+
+@app.function(
+    image=hopper_image,
+    gpu="H200",
+    cpu=16,
+    memory=131072,
+    volumes={"/mnt/hf-cache": hf_cache_volume, "/mnt/halo": runs_volume},
+    timeout=4 * 3600,
+)
+def train_and_merge_sft(
+    *,
+    run_name: str,
+    model_name_or_path: str,
+    sft_jsonl_text: str,
+    learning_rate: float = 1.0e-4,
+    num_train_epochs: float = 2.0,
+    lora_r: int = 32,
+    lora_alpha: int = 64,
+    max_length: int = 16384,
+) -> dict[str, Any]:
+    """Train LoRA SFT on rejection-sampled trajectories, merge to bf16, and export `_vllm` checkpoint."""
+    import yaml  # noqa: PLC0415
+
+    os.environ["TMPDIR"] = "/tmp"
+    try:
+        runs_volume.reload()
+    except RuntimeError as exc:
+        print(f"[sft {run_name}] skipping runs_volume.reload() after warning: {exc}", flush=True)
+    _ensure_mnt_dirs()
+
+    resolved_model_path = _resolve_base_snapshot_dir() if model_name_or_path == BASE_MODEL else model_name_or_path
+    sft_dir = pathlib.Path("/mnt/halo/runs") / run_name / "sft"
+    sft_dir.mkdir(parents=True, exist_ok=True)
+    sft_ds = sft_dir / "sft_train.jsonl"
+    sft_ds.write_text(sft_jsonl_text, encoding="utf-8")
+
+    n_rows = sum(1 for line in sft_jsonl_text.splitlines() if line.strip())
+    if n_rows < 8:
+        raise RuntimeError(f"SFT dataset has only {n_rows} rows; need >= 8 for train/test")
+
+    test_size = max(0.05, min(0.15, round(4.0 / n_rows + 0.01, 2)))
+    ckpt_dir = sft_dir / "ckpt_sft_lora"
+    if ckpt_dir.exists():
+        shutil.rmtree(ckpt_dir)
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+
+    template = pathlib.Path("/workspace/scripts/environments/optics_rl/inkling2_mini_optics_sft.yaml")
+    cfg = yaml.safe_load(template.read_text(encoding="utf-8"))
+    cfg.update(
+        {
+            "model_name_or_path": resolved_model_path,
+            "dataset": str(sft_ds),
+            "test_size": test_size,
+            "output_dir": str(ckpt_dir),
+            "learning_rate": learning_rate,
+            "num_train_epochs": num_train_epochs,
+            "lora_r": lora_r,
+            "lora_alpha": lora_alpha,
+            "max_length": max_length,
+        }
+    )
+    cfg_path = sft_dir / "sft.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    t_train = time.monotonic()
+    trainer_log_path = sft_dir / "trainer.log"
+    rc, log_text = _run_streaming(
+        ["python", "scripts/training/sft.py", str(cfg_path), "--report_to=none"],
+        trainer_log_path,
+    )
+    train_elapsed_s = round(time.monotonic() - t_train, 1)
+    if rc != 0:
+        raise RuntimeError(f"SFT {run_name} exited with code {rc}")
+
+    ckpts = sorted(ckpt_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
+    adapter_dir = ckpts[-1] if ckpts else ckpt_dir
+    if not (adapter_dir / "adapter_model.safetensors").exists():
+        raise FileNotFoundError(f"Expected adapter_model.safetensors in {adapter_dir}")
+
+    trainer_state: dict[str, Any] = {}
+    state_path = adapter_dir / "trainer_state.json"
+    if state_path.exists():
+        trainer_state = json.loads(state_path.read_text(encoding="utf-8"))
+
+    merged_dir = sft_dir / "ckpt_sft_merged"
+    if merged_dir.exists():
+        shutil.rmtree(merged_dir)
+
+    t_merge = time.monotonic()
+    merge_log_path = sft_dir / "merge.log"
+    rc_merge, _ = _run_streaming(
+        [
+            "python",
+            "scripts/after_training/merge_peft_adapters.py",
+            "--adapter_dir",
+            str(adapter_dir),
+            "--output_dir",
+            str(merged_dir),
+        ],
+        merge_log_path,
+    )
+    merge_elapsed_s = round(time.monotonic() - t_merge, 1)
+    if rc_merge != 0:
+        raise RuntimeError(f"SFT {run_name} merge_peft_adapters exited with code {rc_merge}")
+
+    t_export = time.monotonic()
+    vllm_dir = _export_for_vllm(str(merged_dir))
+    export_elapsed_s = round(time.monotonic() - t_export, 1)
+    print(f"[sft {run_name}] Exported vLLM checkpoint to {vllm_dir} in {export_elapsed_s}s", flush=True)
+
+    runs_volume.commit()
+    return {
+        "run_name": run_name,
+        "n_rows": n_rows,
+        "test_size": test_size,
+        "adapter_dir": str(adapter_dir),
+        "merged_dir": str(merged_dir),
+        "vllm_dir": vllm_dir,
+        "train_elapsed_s": train_elapsed_s,
+        "merge_elapsed_s": merge_elapsed_s,
+        "export_elapsed_s": export_elapsed_s,
+        "global_step": trainer_state.get("global_step"),
+        "log_history": trainer_state.get("log_history", []),
+        "trainer_log": log_text,
+    }
 
 
 @app.function(
@@ -610,6 +910,7 @@ def run_preflight() -> dict[str, Any]:
     from halo.trainers.grpo.offline.group_rows import tokenize_offline_splits  # noqa: PLC0415
     from scripts.environments.optics_rl.rollout_collector import (  # noqa: PLC0415
         _TOOLS_JSON_STR,
+        _conversation_for_template,
         _has_unique_tool_ids,
         _render_and_count_tokens,
         _rewrite_assistant_message,
@@ -734,6 +1035,75 @@ def run_preflight() -> dict[str, Any]:
         is_vlm=False,
     )
     assert len(train_tok) == 4 and len(eval_tok) == 4
+
+    # Validate SFT YAML + Inkling-2-Mini multi-turn chat template & completion masking.
+    from transformers import AutoConfig  # noqa: PLC0415
+    from trl import SFTConfig  # noqa: PLC0415
+
+    from halo.configs.sft import SFTScriptArguments  # noqa: PLC0415
+    from halo.data.collators.factory import select_data_collator  # noqa: PLC0415
+    from halo.data.pipeline.text_rows import tokenize_training_row  # noqa: PLC0415
+    from halo.data.turn_markers import resolve_eos_token_ids  # noqa: PLC0415
+
+    sft_cfg_path = pathlib.Path("/workspace/scripts/environments/optics_rl/inkling2_mini_optics_sft.yaml")
+    sft_raw = yaml.safe_load(sft_cfg_path.read_text(encoding="utf-8"))
+    sft_args, sft_cfg, _, _ = HaloArgumentParser(
+        (SFTScriptArguments, SFTConfig, ModelArguments, ParallelismArguments)
+    ).parse_dict({**sft_raw, "output_dir": "/mnt/halo/tmp/preflight_sft_out", "use_cpu": True, "bf16": False})
+    hf_cfg = AutoConfig.from_pretrained(base_snapshot_dir, local_files_only=True)
+    eos_ids = resolve_eos_token_ids(tokenizer, hf_cfg, None)
+
+    full_conv = [
+        {"role": "system", "content": "You are an optics physicist."},
+        {"role": "user", "content": "Probe the box."},
+        m_hist,
+        {"role": "tool", "tool_call_id": "call_r1_b0_t0_a_0", "content": '{"ports":{}}'},
+        c1,
+    ]
+    full_parsed, ok_full = _conversation_for_template(full_conv)
+    assert ok_full
+    full_rendered = tokenizer.apply_chat_template(
+        full_parsed, tokenize=False, add_generation_prompt=False, tools=json.loads(_TOOLS_JSON_STR)
+    )
+    keeps_prior_reasoning = "strip me" in full_rendered
+    sft_row_full = {"messages": full_conv, "tools": _TOOLS_JSON_STR}
+    sft_row_turn0 = {"messages": full_conv[:3], "tools": _TOOLS_JSON_STR}
+    enc_full = tokenize_training_row(
+        sft_row_full,
+        tokenizer,
+        eos_ids,
+        conversation_field="messages",
+        tools_field="tools",
+    )
+    enc_turn0 = tokenize_training_row(
+        sft_row_turn0,
+        tokenizer,
+        eos_ids,
+        conversation_field="messages",
+        tools_field="tools",
+    )
+    collator = select_data_collator(
+        tokenizer=tokenizer,
+        padding_free=False,
+        packing=False,
+        train_on_completions_only=True,
+        assistant_message_template=sft_args.assistant_message_template,
+        pad_to_multiple_of=None,
+        use_context_parallel=False,
+        train_on_last_assistant_only=False,
+        model_config=hf_cfg,
+        generation_config=None,
+        per_device_train_batch_size=1,
+        per_device_eval_batch_size=1,
+    )
+    batch_full = collator([{"input_ids": enc_full["input_ids"], "attention_mask": enc_full["attention_mask"]}])
+    batch_turn0 = collator([{"input_ids": enc_turn0["input_ids"], "attention_mask": enc_turn0["attention_mask"]}])
+    unmasked_full = int((batch_full["labels"] != -100).sum().item())
+    unmasked_turn0 = int((batch_turn0["labels"] != -100).sum().item())
+    assert unmasked_full > 0 and unmasked_turn0 > 0, (
+        f"SFT masking dropped all tokens: unmasked_full={unmasked_full}, unmasked_turn0={unmasked_turn0}"
+    )
+
     return {
         "ruff": "ok",
         "base_snapshot_dir": base_snapshot_dir,
@@ -743,6 +1113,11 @@ def run_preflight() -> dict[str, Any]:
         "train_tokenized_rows": len(train_tok),
         "eval_tokenized_rows": len(eval_tok),
         "advantages": list(train_tok["advantage"]),
+        "sft_keeps_prior_turn_reasoning": keeps_prior_reasoning,
+        "sft_full_len": len(enc_full["input_ids"]),
+        "sft_full_unmasked_labels": unmasked_full,
+        "sft_turn0_len": len(enc_turn0["input_ids"]),
+        "sft_turn0_unmasked_labels": unmasked_turn0,
     }
 
 
@@ -761,18 +1136,93 @@ def main(
     reuse_existing: bool = True,
     eval_model_path: str = "",
     include_base_heldout: bool = True,
+    max_eval_concurrency: int = 2,
+    skip_existing_evals: bool = False,
+    dataset_path: str = "",
+    box_start: int = 0,
+    box_end: int = 0,
+    init_model_path: str = "",
+    init_vllm_path: str = "",
+    lora_r: int = 0,
+    lora_alpha: int = 0,
+    reward_mode: str = "original",
+    penalize_empty_turns: bool = False,
+    empty_turn_penalty: float = -0.25,
+    reasoning_effort: str = "",
+    out_dir: str = "",
+    best_of_n: int = 4,
+    rft_tag: str = "rft",
+    sft_jsonl_path: str = "",
+    sft_epochs: float = 2.0,
+    sft_lr: float = 1.0e-4,
+    eval_dataset_path: str = "",
+    eval_tag: str = "",
+    eval_concurrency: int = 30,
 ) -> None:
-    """Orchestrate preflight, 2 rounds of Iterative Offline GRPO, and post-training Modal evals."""
+    """Orchestrate preflight, Offline GRPO / RFT / SFT training, and post-training Modal evals."""
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
+    run_out_dir = pathlib.Path(out_dir) if out_dir else ARTIFACTS_DIR
+    run_out_dir.mkdir(parents=True, exist_ok=True)
+
     if step in ("preflight", "all"):
-        print("\n=== [Preflight] Running ruff check, YAML validation, and OfflineGRPO tokenization test ===")
+        print("\n=== [Preflight] Running ruff check, YAML validation, and GRPO/SFT tokenization tests ===")
         pre_res = run_preflight.remote()
         print(json.dumps(pre_res, indent=2), flush=True)
         if step == "preflight":
             return
 
+    if step == "rft_collect":
+        src_path = pathlib.Path(dataset_path) if dataset_path else ARTIFACTS_DIR / "train_boxes_extra.jsonl"
+        rows = [json.loads(line) for line in src_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if box_end > box_start:
+            rows = rows[box_start:box_end]
+        boxes_jsonl = "".join(json.dumps(row) + "\n" for row in rows)
+        model_to_serve = init_vllm_path or BASE_MODEL
+        rft_res = _await_call(
+            collect_rft_episodes_remote.spawn(
+                run_name=run_name,
+                tag=rft_tag,
+                model_path=model_to_serve,
+                boxes_jsonl=boxes_jsonl,
+                best_of_n=best_of_n,
+                concurrency=concurrency,
+                temperature=temperature,
+                reasoning_effort=reasoning_effort or None,
+            ),
+            f"rft_{rft_tag}",
+        )
+        (run_out_dir / f"{rft_tag}_summary.json").write_text(
+            json.dumps(rft_res["summary"], indent=2) + "\n", encoding="utf-8"
+        )
+        (run_out_dir / f"{rft_tag}_episodes.jsonl").write_text(rft_res["episodes_jsonl"], encoding="utf-8")
+        print(json.dumps(rft_res["summary"], indent=2), flush=True)
+        return
+
+    if step == "rsft_train":
+        if not sft_jsonl_path:
+            raise ValueError("--sft-jsonl-path is required for --step rsft_train")
+        sft_text = pathlib.Path(sft_jsonl_path).read_text(encoding="utf-8")
+        sft_res = _await_call(
+            train_and_merge_sft.spawn(
+                run_name=run_name,
+                model_name_or_path=init_model_path or BASE_MODEL,
+                sft_jsonl_text=sft_text,
+                learning_rate=sft_lr,
+                num_train_epochs=sft_epochs,
+                lora_r=lora_r if lora_r > 0 else 32,
+                lora_alpha=lora_alpha if lora_alpha > 0 else 64,
+            ),
+            f"sft_{run_name}",
+        )
+        (run_out_dir / "sft_trainer.log").write_text(sft_res["trainer_log"], encoding="utf-8")
+        sft_meta = {k: v for k, v in sft_res.items() if k != "trainer_log"}
+        (run_out_dir / "sft_summary.json").write_text(json.dumps(sft_meta, indent=2) + "\n", encoding="utf-8")
+        print(f"=== SFT Complete: merged={sft_res['merged_dir']} vllm={sft_res['vllm_dir']} ===")
+        if not eval_model_path:
+            eval_model_path = sft_res["vllm_dir"]
+
     if step in ("train", "all", "train_and_eval"):
-        train_boxes_path = ARTIFACTS_DIR / "train_boxes.jsonl"
+        train_boxes_path = pathlib.Path(dataset_path) if dataset_path else ARTIFACTS_DIR / "train_boxes.jsonl"
         if not train_boxes_path.exists():
             raise FileNotFoundError(
                 f"{train_boxes_path} not found. Run `python3 scripts/environments/optics_rl/prepare_datasets.py` first."
@@ -781,14 +1231,16 @@ def main(
         all_train_rows = [
             json.loads(line) for line in train_boxes_path.read_text(encoding="utf-8").splitlines() if line.strip()
         ]
+        if box_end > box_start:
+            all_train_rows = all_train_rows[box_start:box_end]
 
         t_all = time.monotonic()
-        served_model = BASE_MODEL
-        train_base = BASE_MODEL
+        served_model = init_vllm_path or BASE_MODEL
+        train_base = init_model_path or BASE_MODEL
 
         run_summary: dict[str, Any] = {
             "run_name": run_name,
-            "base_model": BASE_MODEL,
+            "base_model": train_base,
             "rounds_requested": rounds,
             "group_size": group_size,
             "fork_turns": fork_turns,
@@ -797,17 +1249,22 @@ def main(
             "learning_rate": learning_rate,
             "kl_beta": kl_beta,
             "num_train_epochs": num_train_epochs,
+            "lora_r": lora_r if lora_r > 0 else 16,
+            "lora_alpha": lora_alpha if lora_alpha > 0 else 32,
+            "reward_mode": reward_mode,
+            "penalize_empty_turns": penalize_empty_turns,
+            "reasoning_effort": reasoning_effort or None,
             "reuse_existing": reuse_existing,
             "rounds": [],
         }
         training_metrics: dict[str, Any] = {
             "run_name": run_name,
-            "base_model": BASE_MODEL,
+            "base_model": train_base,
             "rounds": {},
         }
 
         for r in range(1, rounds + 1):
-            round_rows = _select_round_boxes(all_train_rows, r)
+            round_rows = _select_round_boxes(all_train_rows, r, total_rounds=rounds)
             boxes_jsonl = "".join(json.dumps(row) + "\n" for row in round_rows)
 
             state = (
@@ -826,17 +1283,24 @@ def main(
                 print(
                     f"\n=== [Round {r}/{rounds}] Rollout collection ({len(round_rows)} boxes) from {served_model} ==="
                 )
-                roll_summary = collect_round_rollouts.remote(
-                    run_name=run_name,
-                    round_idx=r,
-                    model_path=served_model,
-                    boxes_jsonl=boxes_jsonl,
-                    group_size=group_size,
-                    fork_turns=fork_turns,
-                    concurrency=concurrency,
-                    temperature=temperature,
+                roll_summary = _await_call(
+                    collect_round_rollouts.spawn(
+                        run_name=run_name,
+                        round_idx=r,
+                        model_path=served_model,
+                        boxes_jsonl=boxes_jsonl,
+                        group_size=group_size,
+                        fork_turns=fork_turns,
+                        concurrency=concurrency,
+                        temperature=temperature,
+                        reasoning_effort=reasoning_effort or None,
+                        reward_mode=reward_mode,
+                        penalize_empty_turns=penalize_empty_turns,
+                        empty_turn_penalty=empty_turn_penalty,
+                    ),
+                    f"round{r}_rollouts",
                 )
-            (ARTIFACTS_DIR / f"round{r}_rollout_summary.json").write_text(
+            (run_out_dir / f"round{r}_rollout_summary.json").write_text(
                 json.dumps(roll_summary, indent=2) + "\n", encoding="utf-8"
             )
 
@@ -848,15 +1312,20 @@ def main(
                 )
             else:
                 print(f"\n=== [Round {r}/{rounds}] Offline GRPO training + merge + vLLM export (base={train_base}) ===")
-                train_res = train_and_merge_round.remote(
-                    run_name=run_name,
-                    round_idx=r,
-                    model_name_or_path=train_base,
-                    learning_rate=learning_rate,
-                    kl_beta=kl_beta,
-                    num_train_epochs=num_train_epochs,
+                train_res = _await_call(
+                    train_and_merge_round.spawn(
+                        run_name=run_name,
+                        round_idx=r,
+                        model_name_or_path=train_base,
+                        learning_rate=learning_rate,
+                        kl_beta=kl_beta,
+                        num_train_epochs=num_train_epochs,
+                        lora_r=lora_r if lora_r > 0 else None,
+                        lora_alpha=lora_alpha if lora_alpha > 0 else None,
+                    ),
+                    f"round{r}_train",
                 )
-            (ARTIFACTS_DIR / f"round{r}_trainer.log").write_text(train_res["trainer_log"], encoding="utf-8")
+            (run_out_dir / f"round{r}_trainer.log").write_text(train_res["trainer_log"], encoding="utf-8")
 
             train_meta = {k: v for k, v in train_res.items() if k != "trainer_log"}
             round_entry = {"round": r, "rollout": roll_summary, "training": train_meta}
@@ -889,18 +1358,18 @@ def main(
         training_metrics["final_vllm_dir"] = served_model
         training_metrics["total_elapsed_s"] = run_summary["total_elapsed_s"]
 
-        (ARTIFACTS_DIR / "rl_run_summary.json").write_text(json.dumps(run_summary, indent=2) + "\n", encoding="utf-8")
-        (ARTIFACTS_DIR / "training_metrics.json").write_text(
+        (run_out_dir / "rl_run_summary.json").write_text(json.dumps(run_summary, indent=2) + "\n", encoding="utf-8")
+        (run_out_dir / "training_metrics.json").write_text(
             json.dumps(training_metrics, indent=2) + "\n", encoding="utf-8"
         )
-        print(f"\n=== Milestone 2 Complete in {run_summary['total_elapsed_s']}s ===")
+        print(f"\n=== Training Complete in {run_summary['total_elapsed_s']}s ===")
         print(f"Final merged bf16 checkpoint: {train_base}")
         print(f"Final vLLM checkpoint:        {served_model}")
 
-    if step in ("eval", "train_and_eval"):
+    if step in ("eval", "train_and_eval", "rsft_train"):
         ckpt_vllm_path = eval_model_path
         if not ckpt_vllm_path:
-            summary_path = ARTIFACTS_DIR / "rl_run_summary.json"
+            summary_path = run_out_dir / "rl_run_summary.json"
             if summary_path.exists():
                 ckpt_vllm_path = json.loads(summary_path.read_text(encoding="utf-8")).get("final_vllm_dir", "")
             if not ckpt_vllm_path:
@@ -917,64 +1386,97 @@ def main(
 
         eval_specs: list[tuple[str, str, str, int, pathlib.Path]] = [
             (
-                "finetuned_4096_matched9",
+                f"{run_name}_4096_matched9" if out_dir else "finetuned_4096_matched9",
                 ckpt_vllm_path,
                 matched9_text,
                 9,
-                ARTIFACTS_DIR / "finetuned_4096_matched9.jsonl",
+                run_out_dir / "finetuned_4096_matched9.jsonl",
             ),
             (
-                "finetuned_4096_heldout",
+                f"{run_name}_4096_heldout" if out_dir else "finetuned_4096_heldout",
                 ckpt_vllm_path,
                 heldout_text,
                 18,
-                ARTIFACTS_DIR / "finetuned_4096_heldout.jsonl",
+                run_out_dir / "finetuned_4096_heldout.jsonl",
             ),
         ]
-        if include_base_heldout:
+        if eval_dataset_path:
+            if not eval_tag:
+                raise ValueError("--eval-tag is required with --eval-dataset-path")
+            eval_specs = [
+                (
+                    eval_tag,
+                    ckpt_vllm_path,
+                    pathlib.Path(eval_dataset_path).read_text(encoding="utf-8"),
+                    eval_concurrency,
+                    run_out_dir / f"{eval_tag}.jsonl",
+                )
+            ]
+        elif include_base_heldout and not out_dir:
             eval_specs.append(
                 (
                     "baseline_4096_heldout",
                     BASE_MODEL,
                     heldout_text,
                     18,
-                    ARTIFACTS_DIR / "baseline_4096_heldout.jsonl",
+                    run_out_dir / "baseline_4096_heldout.jsonl",
                 )
             )
 
-        print(f"\n=== [Eval] Spawning {len(eval_specs)} Modal H200 evaluations (ckpt={ckpt_vllm_path}) ===")
-        handles = [
-            (
-                eval_name,
-                ds_text,
-                out_path,
-                evaluate_checkpoint.spawn(
-                    eval_name=eval_name,
-                    model_path=m_path,
-                    dataset_jsonl=ds_text,
-                    concurrency=conc,
-                ),
-            )
-            for eval_name, m_path, ds_text, conc, out_path in eval_specs
-        ]
+        if skip_existing_evals:
+            filtered_specs = []
+            for spec in eval_specs:
+                eval_name, _, ds_text, _, out_path = spec
+                if out_path.is_file() and out_path.stat().st_size > 0:
+                    expected_ids = {json.loads(line)["id"] for line in ds_text.splitlines() if line.strip()}
+                    actual_rows = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+                    actual_ids = {r["id"] for r in actual_rows}
+                    if len(actual_rows) == len(expected_ids) and actual_ids == expected_ids:
+                        print(f"[Eval] Skipping existing verified output for {eval_name}: {out_path}")
+                        continue
+                filtered_specs.append(spec)
+            eval_specs = filtered_specs
 
-        for eval_name, ds_text, out_path, handle in handles:
-            ev_res = handle.get()
-            (ARTIFACTS_DIR / f"{eval_name}_benchmark.log").write_text(ev_res["benchmark_log"], encoding="utf-8")
-            print(f"\n--- [{eval_name}] exited {ev_res['returncode']} in {ev_res['elapsed_s']}s ---")
-            print(ev_res["benchmark_log"])
-            if ev_res["returncode"] != 0:
-                raise SystemExit(f"Evaluation {eval_name} failed with exit code {ev_res['returncode']}")
-            out_path.write_text(ev_res["jsonl_text"], encoding="utf-8")
-            expected_ids = {json.loads(line)["id"] for line in ds_text.splitlines() if line.strip()}
-            actual_rows = [json.loads(line) for line in ev_res["jsonl_text"].splitlines() if line.strip()]
-            actual_ids = {r["id"] for r in actual_rows}
-            if len(actual_rows) != len(expected_ids) or actual_ids != expected_ids:
-                raise SystemExit(
-                    f"[{eval_name}] Expected {len(expected_ids)} IDs {sorted(expected_ids)}, "
-                    f"got {len(actual_rows)} rows with IDs {sorted(actual_ids)}"
+        max_workers = max(1, min(2, max_eval_concurrency))
+        print(
+            f"\n=== [Eval] Running {len(eval_specs)} Modal H200 evaluations "
+            f"(max_concurrent_gpus={max_workers}, ckpt={ckpt_vllm_path}) ==="
+        )
+        for batch_start in range(0, len(eval_specs), max_workers):
+            batch = eval_specs[batch_start : batch_start + max_workers]
+            handles = [
+                (
+                    eval_name,
+                    ds_text,
+                    out_path,
+                    evaluate_checkpoint.spawn(
+                        eval_name=eval_name,
+                        model_path=m_path,
+                        dataset_jsonl=ds_text,
+                        concurrency=conc,
+                    ),
                 )
-            bad = [r["id"] for r in actual_rows if r.get("error") or r.get("timed_out")]
-            if bad:
-                raise SystemExit(f"[{eval_name}] Errors/timeouts on rows: {bad}")
-            print(f"[{eval_name}] Verified {len(actual_rows)} rows (0 errors/timeouts) -> {out_path}")
+                for eval_name, m_path, ds_text, conc, out_path in batch
+            ]
+
+            for eval_name, ds_text, out_path, handle in handles:
+                ev_res = _await_call(handle, f"eval_{eval_name}")
+                log_stem = out_path.stem
+                (run_out_dir / f"{log_stem}_benchmark.log").write_text(ev_res["benchmark_log"], encoding="utf-8")
+                print(f"\n--- [{eval_name}] exited {ev_res['returncode']} in {ev_res['elapsed_s']}s ---")
+                print(ev_res["benchmark_log"])
+                if ev_res["returncode"] != 0:
+                    raise SystemExit(f"Evaluation {eval_name} failed with exit code {ev_res['returncode']}")
+                out_path.write_text(ev_res["jsonl_text"], encoding="utf-8")
+                expected_ids = {json.loads(line)["id"] for line in ds_text.splitlines() if line.strip()}
+                actual_rows = [json.loads(line) for line in ev_res["jsonl_text"].splitlines() if line.strip()]
+                actual_ids = {r["id"] for r in actual_rows}
+                if len(actual_rows) != len(expected_ids) or actual_ids != expected_ids:
+                    raise SystemExit(
+                        f"[{eval_name}] Expected {len(expected_ids)} IDs {sorted(expected_ids)}, "
+                        f"got {len(actual_rows)} rows with IDs {sorted(actual_ids)}"
+                    )
+                bad = [r["id"] for r in actual_rows if r.get("error") or r.get("timed_out")]
+                if bad:
+                    raise SystemExit(f"[{eval_name}] Errors/timeouts on rows: {bad}")
+                print(f"[{eval_name}] Verified {len(actual_rows)} rows (0 errors/timeouts) -> {out_path}")
