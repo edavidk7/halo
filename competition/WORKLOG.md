@@ -133,6 +133,8 @@ Cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)
 - Groups: `first_move` (box opening prompt, first reply of 4 episodes at T=0.8, episode grade) and `answer` (one episode's history to the forced-answer turn, 4 sampled diagnoses, each graded). Render check (`--mode check-render`) confirmed tools, `reasoning_effort` medium (`Thinking effort level: 0.7`), native tool calls and the prefilled answer opening render as vLLM served them.
 - Round 1: 128 episodes, mean 0.224 at T=0.8, 2 self-submitted; 32 first-move + 122 answer groups, 147/149 train groups kept; 74 steps, 1,603 s on one H200.
 - Round 1 eval (same 60 boxes, greedy): **0.215 ± 0.016**, paired vs base +0.013 ± 0.016 (29 wins, 24 losses): within noise. Center 0.229 → 0.290, port type 0.347 → 0.328, port param 0.058 → 0.069, shots 7.7 → 6.8, 0 self-submitted.
+- Round 2 (from round 1's checkpoint, fresh boxes): 128 episodes, mean 0.229 at T=0.8; 147/148 train groups kept; 1,643 s. Eval **0.195 ± 0.015**, paired vs base −0.007 ± 0.017: within noise. Center 0.190, port type 0.336, port param 0.075, shots 7.0, 0 self-submitted.
+- Round 1 group signal: first-move groups mean reward spread 0.200 (sd 0.080), answer groups 0.166 (sd 0.066). The groups carry signal; ~600 rows and one epoch per round have not moved the greedy eval beyond its ±0.016 noise.
 
 ## 3. Environment & Infrastructure Notes
 
