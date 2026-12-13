@@ -14,8 +14,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-# Categorical slots 1-5 of the validated light palette, assigned to models in a fixed order.
-SERIES_COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac")
+# Categorical slots 1-6 of the validated light palette, assigned to models in a fixed order.
+SERIES_COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17")
 TEXT_INK = "#3a3a3a"
 GRID_INK = "#e4e4e4"
 DIFFICULTIES = ("easy", "medium", "hard")
