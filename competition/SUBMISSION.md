@@ -15,39 +15,38 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-An RL environment modeled on the EuPhO 2023 optical black box: the model fires a laser into a sealed 3D cube,
-reads intensities, peak positions and polarization at six ports, and submits the cube's contents, which the
-simulator grades. The base model ends most episodes by spending a whole turn's 4,096-token thinking budget
-without acting. A LoRA SFT on 66 turns of the base model's own good episodes, then one round of Halo's Offline
-GRPO on 18 train boxes, makes it use its experiments and submit on its own. The code is in
-`scripts/environments/optics_rl/` and `halo/environments/tasks/optics/`; the full report, with the ablations
-that did not help, is [optical_boxes_RL_finetune_results.md](optical_boxes_RL_finetune_results.md).
+An RL environment modeled on the EuPhO 2023 optical black box: the model fires a laser into a sealed 3D cube
+through tool calls, reads the detectors at six ports, and submits the cube's contents, which the simulator grades.
+Two rounds of Halo's Offline GRPO train an attention LoRA on Inkling-2-Mini, one H200 per round on Modal. Each
+round's groups are the first move of two episodes per box, rewarded with the episode's grade, and 8 sampled final
+answers per episode history, each graded. The code is `scripts/environments/collect_optics_grpo.py`,
+`scripts/environments/modal_optics_grpo.py`, `scripts/environments/eval_optics.py` and
+`halo/environments/tasks/optics/`. The writeup also reports the team's RSFT-then-GRPO ablations
+([optical_boxes_RL_finetune_results.md](optical_boxes_RL_finetune_results.md)), measured on a different protocol.
 
 ## Result
 
-Mean total score on 60 held-out optical black boxes (score in [0, 1]): **0.2306** for the base model,
-**0.2961** fine-tuned. One H200, vLLM with the Inkling tool and reasoning parsers, temperature 0.2, 4,096-token
-thinking budget, 3 eval repeats per side, training seed 42. Box by box over the three repeats the gain is
-+0.065 ± 0.011, with 46 boxes up and 14 down.
+Mean total score on the first 60 eval-split boxes (score in [0, 1]): **0.202** for the base model, **0.2404**
+for the submitted checkpoint (`dave7k/Inkling-2-Mini-optics-grpo`). One H200, vLLM with the Inkling tool and
+reasoning parsers, greedy, reasoning effort medium, one run per side, training seed 42. Box by box the gain is
++0.038 ± 0.017, with 31 boxes up and 22 down.
 
 | Point | Base | Fine-tuned |
 |---|---|---|
-| Easy, 20 boxes, 3 repeats | 0.3103 | 0.3909 |
-| Medium, 20 boxes, 3 repeats | 0.2462 | 0.2997 |
-| Hard, 20 boxes, 3 repeats | 0.1354 | 0.1976 |
-| Share of episodes the model submits itself, 3 repeats | 0.0222 | 0.7167 |
-| 18-box held-out set, 1 run | 0.2052 | 0.3207 |
-| `matched9` set, 1 run | 0.2183 | 0.3210 |
+| After GRPO round 1, greedy | 0.202 | 0.2298 |
+| After GRPO round 2 (submitted), greedy | 0.202 | 0.2404 |
+| Center element score | 0.229 | 0.303 |
+| Port parameter score | 0.058 | 0.093 |
 
 ## How to reproduce
 
 ```bash
-bash scripts/environments/run_inkling2_mini_optics_eval.sh
+bash scripts/environments/eval_optics.sh dave7k/Inkling-2-Mini-optics-grpo optics_eval 0 1 2
 ```
 
-It scores the base model on the 60 held-out boxes; `MODEL_ID=<checkpoint>` scores the fine-tuned model. It
-needs one GPU; measured on an H200, one run takes 21 minutes once the model is downloaded. Training
-is `finetune.command` in `submission.yaml`, on Modal.
+It serves the model in the public vLLM Inkling 2 image and scores the 60 eval boxes once per seed at temperature
+0.6; with `thinkingmachines/Inkling-2-Mini` it scores the base model. One H100 or H200, about 40 minutes per seed
+on an H200. Training is `finetune.command` in `submission.yaml`, on Modal.
 
 ## What it builds on
 
@@ -55,9 +54,9 @@ Nothing beyond Halo. The task is modeled on the EuPhO 2023 experimental problem.
 
 ## Limits
 
-One training seed and one GRPO round on 18 train boxes. Part of the gain is that the model uses its experiments
-instead of stalling, so it should not be read as better optics reasoning per shot. The tasks come from the same
-simulator the model trains on; transfer to real optics or other physics is not measured.
+One greedy eval run per side, so the gain is about two standard errors. The model never submits on its own: every
+answer comes from the forced final turn. The writeup's headline is a teammate's RSFT-then-GRPO model on a
+different eval protocol, not this checkpoint. Simulator tasks only; transfer to real optics is not measured.
 
 ## Acknowledgment
 
