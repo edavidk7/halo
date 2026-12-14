@@ -118,7 +118,7 @@ finetune:
   generated_with: ["Modal (vLLM): thinkingmachines/Inkling-2-Mini"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "bash scripts/environments/run_inkling2_mini_optics_eval.sh"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: "artifacts/optics_rl/heldout_eval_large.jsonl"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/thatdave_k/status/2132379659979346208"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
